@@ -1,0 +1,59 @@
+# Xratu
+
+English | [فارسی](README.fa.md)
+
+Xratu is a local-first Electron coding workbench for running coding agents across multiple projects and threads in English or Persian. It ships with Vazirmatn RTL layouts, app-wide provider connections, Iranian gateways, built-in Mihomo proxy routing, offline mode, and dual USD + Toman usage tracking.
+
+## What it includes
+
+- **Multi-project workbench:** Resizable sidebar, streaming conversation, per-thread drafts, and a trailing panel for Files, Diffs, Terminal, Sub-sessions, embedded Browser, Pull Requests, and Downloads.
+- **Built-in harness & native runtimes:** Use Xratu's own guarded tool harness (file reads/edits, search, shell, background jobs, web tools, checkpoints, approvals, and child sessions) or connect native Claude Code, Codex, OpenCode, and Antigravity CLIs.
+- **Networking & Iranian gateways:** App-wide provider connections, local runtime discovery (Ollama, LM Studio, llama.cpp, vLLM), Iranian API gateways, built-in Mihomo proxy routing with smart OpenCode rotation, and offline mode.
+- **Automation & external access:** Scheduled routines, MCP servers, Skills, Rules/Instructions, Lifecycle hooks, plus a local HTTP/SSE API, MCP server, TypeScript SDK ([`packages/sdk`](packages/sdk/README.md)), and `xratu` CLI.
+- **Security boundaries:** Sandboxed renderer, OS-protected secret storage (DPAPI, Keychain, libsecret) with memory-only fallback, workspace path guards, SSRF checks, and shadow-Git edit checkpoints.
+
+## Run from source
+
+Requires Node 22.13+ or Node 24 LTS:
+
+```sh
+npm ci
+npm run build
+npm start
+```
+
+## Build installers
+
+```sh
+npm run fetch:mihomo
+npm run package
+```
+
+Installers are written to `out/installers/`. Pre-release builds are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may ask for confirmation on first launch.
+
+## Verification
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+npm run test:webview
+npm run test:electron
+npm run test:window
+```
+
+On headless Linux, run the Electron checks under `xvfb-run -a` or with `XRATU_TEST_HEADLESS=1`.
+
+## Repository layout
+
+- `desktop/host` — Electron main, preload, local service, CLI, and external API/MCP server
+- `desktop/shared` — Shared schemas, contracts, and EN/FA strings
+- `desktop/renderer` — Renderer entry point, styles, and Vite config
+- `webview-ui/src` — React workbench components and shared styles
+- `packages/engine` — Portable agent engine, proxy config, and tool runtime
+- `packages/sdk` — TypeScript client and runtime discovery ([SDK guide](packages/sdk/README.md))
+- `scripts` — Build, packaging, localization, and smoke-test scripts
+
+## Docs & license
+
+- [Releasing](RELEASING.md) · [Security](SECURITY.md) · [License (Apache-2.0)](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)

@@ -1,0 +1,65 @@
+{
+  "name": "xratu-desktop",
+  "description": "Xratu's standalone coding workspace",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "main": "out/desktop/host/main.cjs",
+  "bin": {
+    "xratu": "out/desktop/host/xratu-cli.cjs"
+  },
+  "desktopName": "xratu-desktop.desktop",
+  "homepage": "https://github.com/thesamehosuh/xratu",
+  "author": "Hosuh <196510688+thesamehosuh@users.noreply.github.com>",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": "^22.13.0 || >=24"
+  },
+  "overrides": {
+    "tar": "^8.1.5"
+  },
+  "scripts": {
+    "typecheck": "npm run typecheck -w @xratu/engine && npm run typecheck -w @xratu/sdk && tsc -p desktop/host && tsc -p desktop/renderer",
+    "lint": "eslint desktop webview-ui/src/DesktopActivityIsland.tsx webview-ui/src/DesktopAddProjectModal.tsx webview-ui/src/DesktopAgentGroup.tsx webview-ui/src/DesktopApiSettings.tsx webview-ui/src/DesktopApp.tsx webview-ui/src/DesktopAppearanceSettings.tsx webview-ui/src/DesktopBrowserSettings.tsx webview-ui/src/DesktopBrowserSurface.tsx webview-ui/src/DesktopChatSettings.tsx webview-ui/src/DesktopCommandPalette.tsx webview-ui/src/DesktopContextMenu.tsx webview-ui/src/DesktopDetailPopup.tsx webview-ui/src/DesktopDiffsPrSettings.tsx webview-ui/src/DesktopDownloadsSurface.tsx webview-ui/src/DesktopEcosystemSettings.tsx webview-ui/src/DesktopEnginesSettings.tsx webview-ui/src/DesktopKeybindingsSettings.tsx webview-ui/src/DesktopMcpSettings.tsx webview-ui/src/DesktopModelsSettings.tsx webview-ui/src/DesktopNetworkSettings.tsx webview-ui/src/DesktopPermissionsSettings.tsx webview-ui/src/DesktopPullRequestsSurface.tsx webview-ui/src/DesktopRoutinesSettings.tsx webview-ui/src/DesktopSettingsModal.tsx webview-ui/src/DesktopSidebar.tsx webview-ui/src/DesktopSlashPopups.tsx webview-ui/src/DesktopSubsessionsSurface.tsx webview-ui/src/DesktopSurfacePanel.tsx webview-ui/src/DesktopTerminalDrawer.tsx webview-ui/src/DesktopThread.tsx webview-ui/src/DesktopToast.tsx webview-ui/src/DesktopUpdateModal.tsx webview-ui/src/DesktopUsageSettings.tsx webview-ui/src/DesktopWelcome.tsx webview-ui/src/DesktopWorktreesSettings.tsx webview-ui/src/DesktopWorkspaceCard.tsx webview-ui/src/ansi.ts webview-ui/src/desktopConnections.ts webview-ui/src/desktopMarkdown.ts webview-ui/src/desktopProjectIdentity.ts webview-ui/src/desktopSidebarOrder.ts webview-ui/src/desktopThemes.ts webview-ui/src/desktopThreadModel.ts webview-ui/src/keybindings.ts webview-ui/src/modelCatalogClient.ts webview-ui/src/slashCommands.ts webview-ui/src/transcriptLinks.ts webview-ui/src/components/AgentNavigation.ts webview-ui/src/components/ApprovalCard.tsx webview-ui/src/components/BackgroundTasksPanel.tsx webview-ui/src/components/BranchPicker.tsx webview-ui/src/components/CliQuotaBars.tsx webview-ui/src/components/CompactSteps.tsx webview-ui/src/components/CompletedOutcome.tsx webview-ui/src/components/ComposerModelPicker.tsx webview-ui/src/components/ComposerProxyPill.tsx webview-ui/src/components/ComposerTextarea.tsx webview-ui/src/components/DesktopHtmlRenderFrame.tsx webview-ui/src/components/Dropdown.tsx webview-ui/src/components/InputBar.tsx webview-ui/src/components/MessageItem.tsx webview-ui/src/components/MessageList.tsx webview-ui/src/components/MessageText.tsx webview-ui/src/components/NavigationResize.tsx webview-ui/src/components/OverlayScrollbarHost.tsx webview-ui/src/components/PrivateAccount.tsx webview-ui/src/components/ProviderIcon.tsx webview-ui/src/components/ProxyRoutePicker.tsx webview-ui/src/components/QuestionCard.tsx webview-ui/src/components/QueuedMessage.tsx webview-ui/src/components/RenderedMarkdown.tsx webview-ui/src/components/SecretRequestCard.tsx webview-ui/src/components/SettingsControls.tsx webview-ui/src/components/SidePanel.tsx webview-ui/src/components/SubagentAvatarCircles.tsx webview-ui/src/components/ToolDetails.tsx webview-ui/src/components/ToolImages.tsx webview-ui/src/components/UsagePage.tsx webview-ui/src/components/WorkbenchToolbar.tsx webview-ui/src/components/XratuLogo.tsx webview-ui/src/components/motion/primitives.tsx webview-ui/src/textDirection.ts webview-ui/src/thoughtSummary.ts webview-ui/src/liveToolLabel.ts",
+    "version:bump": "node scripts/bump-version.mjs",
+    "release:manifest": "node scripts/generate-release-manifest.mjs",
+    "fetch:mihomo": "node scripts/fetch-mihomo.mjs",
+    "build": "npm run build -w @xratu/engine && npm run build -w @xratu/sdk && npm run build:desktop",
+    "build:desktop": "esbuild desktop/host/main.ts desktop/host/preload.ts desktop/host/service.ts desktop/host/headless-server.ts desktop/host/xratu-cli.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outdir=out/desktop/host --out-extension:.js=.cjs && node scripts/copy-bundled-skills.mjs out/desktop/host && vite build --config desktop/renderer/vite.config.mjs",
+    "start": "node scripts/start-desktop.cjs",
+    "package": "npm run build:desktop && electron-builder --publish never",
+    "install:local": "node scripts/install-local.cjs",
+    "test": "npm run build -w @xratu/engine && npm run test -w @xratu/engine && npm run test:desktop && npm run test:webview && node scripts/test-localization.mjs",
+    "test:desktop": "esbuild desktop/host/xratu-cli.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outdir=out/desktop/host --out-extension:.js=.cjs && esbuild desktop/test/project-store.test.ts desktop/test/file-read.test.ts desktop/test/harness.test.ts desktop/test/tool-hardening.test.ts desktop/test/workbench.test.ts desktop/test/ecosystem.test.ts desktop/test/orchestration.test.ts desktop/test/workflows.test.ts desktop/test/oauth.test.ts desktop/test/multi-engine-handoff.test.ts desktop/test/proxy-mihomo.test.ts desktop/test/slash-commands.test.ts desktop/test/turn-diff-tree.test.ts desktop/test/model-catalog.test.ts desktop/test/cli-sessions.test.ts desktop/test/antigravity-acp.test.ts desktop/test/external-api-sdk.test.ts desktop/test/engine-release-blockers.test.ts desktop/test/secret-requests.test.ts desktop/test/app-updater.test.ts --bundle --platform=node --outdir=out/checks --out-extension:.js=.cjs && node scripts/copy-bundled-skills.mjs out/checks && node --test out/checks/*.test.cjs",
+    "test:webview": "node scripts/run-webview-tests.mjs",
+    "local-chat": "node packages/engine/out/localChat.js",
+    "test:electron": "npm run build && node scripts/run-electron-smoke.cjs",
+    "test:window": "node --test desktop/test/window.cjs",
+    "measure:startup": "npm run build -w @xratu/engine && node scripts/measure-startup.cjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/markdown-it": "14.1.2",
+    "@types/node": "22.20.5",
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "eslint": "10.15.0",
+    "lucide-react": "1.55.0",
+    "markdown-it": "14.3.3",
+    "motion": "^15.0.1",
+    "playwright-core": "1.64.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "shiki": "4.5.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.73.0",
+    "vite": "7.3.8",
+    "zod": "4.6.7"
+  }
+}

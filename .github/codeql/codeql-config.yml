@@ -1,0 +1,11 @@
+name: Xratu CodeQL Config
+
+paths-ignore:
+  - '**/test/**'
+  - '**/*.test.ts'
+  - '**/*.test.tsx'
+  - '**/*.test.js'
+  - '**/*.test.cjs'
+  - '**/*.test.mjs'
+  - 'scripts/test-*.mjs'
+  - 'scripts/run-webview-tests.mjs'

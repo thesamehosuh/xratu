@@ -1,0 +1,398 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import {
+    AppUpdater,
+    isAllowedUpdateUrl,
+    PASSIVE_CHECK_COOLDOWN_MS,
+    swapAppImageAtomic,
+} from '../host/app-updater';
+import { applyNetworkConfig, resolveProxyUrlForRoute } from '../host/network-policy';
+import { defaultNetworkConfig, normalizeBuiltinProxyConfig, subsystemDefaultsSchema } from '../shared/network';
+import type { ServiceEventPayload } from '../shared/thread-contracts';
+import {
+    compareSemver,
+    isNewerVersion,
+    parseSemver,
+    resolvePlatformAssetKey,
+    updateManifestSchema,
+} from '../shared/updater-contracts';
+import { XRATU_UPDATE_MANIFEST_URL } from '../shared/version';
+
+const execFileAsync = promisify(execFile);
+
+function sha256Hex(buf: Buffer | string): string {
+    return createHash('sha256').update(buf).digest('hex');
+}
+
+test('semver parsing and comparison covers stable, prerelease, and invalid versions', () => {
+    assert.deepEqual(parseSemver('0.1.0'), { major: 0, minor: 1, patch: 0, prerelease: [] });
+    assert.deepEqual(parseSemver('v1.2.3-beta.4'), { major: 1, minor: 2, patch: 3, prerelease: ['beta', 4] });
+    assert.equal(parseSemver('not-a-version'), null);
+
+    assert.equal(compareSemver('0.2.0', '0.1.0'), 1);
+    assert.equal(compareSemver('0.1.0', '0.1.0'), 0);
+    assert.equal(compareSemver('0.2.0-beta.1', '0.2.0'), -1);
+    assert.equal(compareSemver('0.2.0-beta.2', '0.2.0-beta.1'), 1);
+    assert.equal(compareSemver('0.2.0-rc.1', '0.2.0-beta.9'), 1);
+
+    assert.equal(isNewerVersion('0.1.1', '0.1.0'), true);
+    assert.equal(isNewerVersion('0.1.0', '0.1.0'), false);
+    assert.equal(isNewerVersion('0.1.0-beta.1', '0.1.0'), false);
+    assert.equal(isNewerVersion('0.2.0-beta.1', '0.1.0'), true);
+    assert.equal(isNewerVersion('bad', '0.1.0'), false);
+});
+
+test('resolvePlatformAssetKey maps win32, darwin, linux AppImage vs deb, and unsupported arch', () => {
+    assert.equal(resolvePlatformAssetKey('win32', 'x64', {}), 'win32-x64');
+    assert.equal(resolvePlatformAssetKey('darwin', 'arm64', {}), 'darwin-arm64');
+    assert.equal(resolvePlatformAssetKey('darwin', 'x64', {}), 'darwin-x64');
+    assert.equal(resolvePlatformAssetKey('linux', 'x64', { APPIMAGE: '/home/u/Applications/Xratu.AppImage' }), 'linux-x64-appimage');
+    assert.equal(resolvePlatformAssetKey('linux', 'x64', {}), 'linux-x64-deb');
+    assert.equal(resolvePlatformAssetKey('linux', 'arm64', {}), null);
+});
+
+test('isAllowedUpdateUrl enforces strict GitHub release CDN allowlist on default feed', () => {
+    assert.equal(isAllowedUpdateUrl(XRATU_UPDATE_MANIFEST_URL, XRATU_UPDATE_MANIFEST_URL), true);
+    assert.equal(
+        isAllowedUpdateUrl(
+            'https://github.com/thesamehosuh/xratu/releases/download/v0.2.0/xratu-0.2.0-win-x64.exe',
+            XRATU_UPDATE_MANIFEST_URL,
+        ),
+        true,
+    );
+    assert.equal(
+        isAllowedUpdateUrl(
+            'https://objects.githubusercontent.com/github-production-release-asset-2e65be/xratu.exe',
+            XRATU_UPDATE_MANIFEST_URL,
+        ),
+        true,
+    );
+    // Reject HTTP, API endpoint, wrong repo, embedded credentials, and third-party hosts
+    assert.equal(
+        isAllowedUpdateUrl(
+            'http://github.com/thesamehosuh/xratu/releases/latest/download/latest.json',
+            XRATU_UPDATE_MANIFEST_URL,
+        ),
+        false,
+    );
+    assert.equal(
+        isAllowedUpdateUrl(
+            'https://api.github.com/repos/thesamehosuh/xratu/releases/latest',
+            XRATU_UPDATE_MANIFEST_URL,
+        ),
+        false,
+    );
+    assert.equal(
+        isAllowedUpdateUrl(
+            'https://github.com/evil/xratu/releases/download/v0.2.0/xratu.exe',
+            XRATU_UPDATE_MANIFEST_URL,
+        ),
+        false,
+    );
+    assert.equal(
+        isAllowedUpdateUrl(
+            'https://user:pass@github.com/thesamehosuh/xratu/releases/latest/download/latest.json',
+            XRATU_UPDATE_MANIFEST_URL,
+        ),
+        false,
+    );
+    assert.equal(
+        isAllowedUpdateUrl(
+            'https://evil.example.com/xratu.exe',
+            XRATU_UPDATE_MANIFEST_URL,
+        ),
+        false,
+    );
+});
+
+test('updates proxy subsystem is backwards-compatible and defaults to direct', () => {
+    // Legacy persisted projects.json without `updates` key must still parse cleanly.
+    const legacy = subsystemDefaultsSchema.parse({
+        threads: 'fastest',
+        downloads: 'fastest',
+        browser: 'auto',
+        terminal: 'auto',
+        git: 'auto',
+    });
+    const normalized = normalizeBuiltinProxyConfig({ subsystemDefaults: legacy });
+    assert.equal(normalized.subsystemDefaults.updates, 'direct');
+
+    applyNetworkConfig({
+        ...defaultNetworkConfig,
+        offline: false,
+        proxyMode: 'custom',
+        proxyUrl: 'http://127.0.0.1:7890',
+        builtin: { subsystemDefaults: normalized.subsystemDefaults },
+    });
+    const directDecision = resolveProxyUrlForRoute(XRATU_UPDATE_MANIFEST_URL, 'inherit', { subsystem: 'updates' });
+    assert.equal(directDecision.effectiveRoute, 'direct');
+    assert.equal(directDecision.proxyUrl, null);
+
+    // When the user explicitly routes updates via proxy, it honors that route.
+    applyNetworkConfig({
+        ...defaultNetworkConfig,
+        offline: false,
+        proxyMode: 'custom',
+        proxyUrl: 'http://127.0.0.1:7890',
+        builtin: {
+            subsystemDefaults: { ...normalized.subsystemDefaults, updates: 'proxy' },
+        },
+    });
+    const proxiedDecision = resolveProxyUrlForRoute(XRATU_UPDATE_MANIFEST_URL, 'inherit', { subsystem: 'updates' });
+    assert.equal(proxiedDecision.effectiveRoute, 'proxy');
+    assert.equal(proxiedDecision.proxyUrl, 'http://127.0.0.1:7890');
+
+    applyNetworkConfig(defaultNetworkConfig);
+});
+
+test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 verification, restart cache, tamper rejection, cancel, and offline guard', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-updater-test-'));
+    t.after(async () => {
+        applyNetworkConfig(defaultNetworkConfig);
+        await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const payload = Buffer.from('synthetic-xratu-0.2.0-appimage-binary-payload\n'.repeat(1024), 'utf8');
+    const goodHash = sha256Hex(payload);
+    let manifestHits = 0;
+    let serveTampered = false;
+    let slowDownload = false;
+    let untrustedAssetUrl = false;
+    let fakeNow = 1_700_000_000_000;
+
+    const server = http.createServer((req, res) => {
+        const urlPath = req.url ?? '/';
+        const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+        if (urlPath === '/latest.json') {
+            manifestHits += 1;
+            const etag = '"v0.2.0-etag"';
+            if (req.headers['if-none-match'] === etag && !untrustedAssetUrl) {
+                res.writeHead(304, { ETag: etag });
+                res.end();
+                return;
+            }
+            const manifest = {
+                schemaVersion: 1,
+                version: '0.2.0',
+                tag: 'v0.2.0',
+                publishedAt: '2026-12-08T20:00:00Z',
+                releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.2.0',
+                notes: 'Faster startup and built-in updater.',
+                assets: {
+                    'linux-x64-appimage': {
+                        filename: 'xratu-0.2.0-linux-x64.AppImage',
+                        url: untrustedAssetUrl
+                            ? 'https://evil.example.com/xratu-0.2.0-linux-x64.AppImage'
+                            : `${origin}/assets/xratu-0.2.0-linux-x64.AppImage`,
+                        sha256: goodHash,
+                        size: payload.byteLength,
+                        installKind: 'appimage',
+                    },
+                },
+            };
+            res.writeHead(200, { 'Content-Type': 'application/json', ETag: etag });
+            res.end(JSON.stringify(manifest));
+            return;
+        }
+
+        if (urlPath === '/assets/xratu-0.2.0-linux-x64.AppImage') {
+            if (slowDownload) {
+                res.writeHead(200, { 'Content-Length': String(payload.byteLength) });
+                res.write(payload.subarray(0, 1024));
+                const timer = setTimeout(() => {
+                    res.end(payload.subarray(1024));
+                }, 5_000);
+                req.on('close', () => clearTimeout(timer));
+                return;
+            }
+            const body = serveTampered ? Buffer.from('TAMPERED-PAYLOAD') : payload;
+            res.writeHead(200, { 'Content-Length': String(body.byteLength) });
+            res.end(body);
+            return;
+        }
+
+        res.writeHead(404);
+        res.end('Not found');
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const port = (server.address() as AddressInfo).port;
+    const manifestUrl = `http://127.0.0.1:${port}/latest.json`;
+    const events: ServiceEventPayload[] = [];
+    const dataDir = path.join(tmpDir, 'profile');
+    const fakeEnv = { APPIMAGE: path.join(tmpDir, 'Xratu.AppImage') };
+
+    applyNetworkConfig({ ...defaultNetworkConfig, offline: false });
+
+    const updater = new AppUpdater(dataDir, (ev) => events.push(ev), {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: fakeEnv,
+        now: () => fakeNow,
+    });
+
+    // 1. Offline mode blocks manual checks cleanly
+    applyNetworkConfig({ ...defaultNetworkConfig, offline: true });
+    const offlineCheck = await updater.check({ force: true, silent: false });
+    assert.equal(offlineCheck.phase, 'error');
+    assert.equal(offlineCheck.errorCode, 'offline');
+    assert.equal(manifestHits, 0);
+    applyNetworkConfig({ ...defaultNetworkConfig, offline: false });
+
+    // 2. First check discovers v0.2.0
+    const avail = await updater.check({ force: true, silent: false });
+    assert.equal(avail.phase, 'available');
+    assert.equal(avail.latestVersion, '0.2.0');
+    assert.equal(avail.canAutoInstall, true);
+    assert.equal(manifestHits, 1);
+
+    // 3. Passive check within 6h cooldown makes zero HTTP requests
+    fakeNow += 60_000;
+    const cached = await updater.check({ force: false, silent: true });
+    assert.equal(cached.phase, 'available');
+    assert.equal(manifestHits, 1);
+
+    // 4. After cooldown, conditional ETag request receives 304 without re-parsing
+    fakeNow += PASSIVE_CHECK_COOLDOWN_MS + 1000;
+    const rechecked = await updater.check({ force: false, silent: true });
+    assert.equal(rechecked.phase, 'available');
+    assert.equal(manifestHits, 2);
+
+    // 5. Tampered payload fails SHA-256 verification and cleans up partial file
+    serveTampered = true;
+    const tamperedState = await updater.download();
+    assert.equal(tamperedState.phase, 'error');
+    assert.equal(tamperedState.errorCode, 'checksumMismatch');
+    const stagingDir = path.join(dataDir, 'updates', 'staging');
+    const afterTamper = await readdir(stagingDir).catch(() => []);
+    assert.equal(afterTamper.length, 0, 'Tampered partial download must be removed');
+    serveTampered = false;
+
+    // 6. Cancel in-flight download aborts and cleans up `.part`
+    slowDownload = true;
+    const dlPromise = updater.download();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    updater.cancel();
+    const cancelledState = await dlPromise;
+    assert.equal(cancelledState.phase, 'available');
+    const afterCancel = await readdir(stagingDir).catch(() => []);
+    assert.equal(afterCancel.length, 0, 'Cancelled .part file must be removed');
+    slowDownload = false;
+
+    // 7. Clean download verifies SHA-256 and prepares install plan
+    const readyState = await updater.download();
+    assert.equal(readyState.phase, 'ready');
+    assert.equal(readyState.verified, true);
+    assert.equal(readyState.sha256, goodHash);
+
+    const plan = await updater.prepareInstall();
+    assert.ok(plan);
+    assert.equal(plan.installKind, 'appimage');
+    assert.equal(plan.sha256, goodHash);
+    assert.equal(plan.version, '0.2.0');
+
+    // 8. New AppUpdater instance restores verified ready state from disk cache
+    const restarted = new AppUpdater(dataDir, () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: fakeEnv,
+        now: () => fakeNow,
+    });
+    const restored = await restarted.getState();
+    assert.equal(restored.phase, 'ready');
+    assert.equal(restored.verified, true);
+
+    // 9. Untrusted third-party asset URL is rejected
+    untrustedAssetUrl = true;
+    const untrustedUpdater = new AppUpdater(path.join(tmpDir, 'profile-untrusted'), () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: fakeEnv,
+    });
+    await untrustedUpdater.check({ force: true, silent: false });
+    const blocked = await untrustedUpdater.download();
+    assert.equal(blocked.phase, 'error');
+    assert.equal(blocked.errorCode, 'untrustedUrl');
+});
+
+test('swapAppImageAtomic preserves .previous backup and installs executable binary', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-appimage-swap-'));
+    t.after(async () => rm(tmpDir, { recursive: true, force: true }));
+
+    const currentPath = path.join(tmpDir, 'Xratu.AppImage');
+    const stagedPath = path.join(tmpDir, 'xratu-0.2.0-linux-x64.AppImage');
+    await writeFile(currentPath, 'old-version-0.1.0', 'utf8');
+    await chmod(currentPath, 0o755);
+    await writeFile(stagedPath, 'new-version-0.2.0', 'utf8');
+
+    const { backupPath } = await swapAppImageAtomic(stagedPath, currentPath);
+    assert.equal(backupPath, `${currentPath}.previous`);
+    assert.equal(await readFile(backupPath, 'utf8'), 'old-version-0.1.0');
+    assert.equal(await readFile(currentPath, 'utf8'), 'new-version-0.2.0');
+
+    if (process.platform !== 'win32') {
+        const mode = (await stat(currentPath)).mode & 0o777;
+        assert.equal(mode & 0o111, 0o111, 'Swapped AppImage must be executable');
+    }
+});
+
+test('scripts/generate-release-manifest.mjs produces valid SHA256SUMS.txt and latest.json', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-manifest-gen-'));
+    t.after(async () => rm(tmpDir, { recursive: true, force: true }));
+
+    const winBytes = Buffer.from('win-nsis-installer-bytes');
+    const appImageBytes = Buffer.from('linux-appimage-bytes');
+    const debBytes = Buffer.from('linux-deb-bytes');
+    const macArmBytes = Buffer.from('darwin-arm64-dmg-bytes');
+    const macX64Bytes = Buffer.from('darwin-x64-dmg-bytes');
+
+    await writeFile(path.join(tmpDir, 'xratu-0.2.0-win-x64.exe'), winBytes);
+    await writeFile(path.join(tmpDir, 'xratu-0.2.0-linux-x64.AppImage'), appImageBytes);
+    await writeFile(path.join(tmpDir, 'xratu-0.2.0-linux-x64.deb'), debBytes);
+    await writeFile(path.join(tmpDir, 'xratu-0.2.0-mac-arm64.dmg'), macArmBytes);
+    await writeFile(path.join(tmpDir, 'xratu-0.2.0-mac-x64.dmg'), macX64Bytes);
+
+    const scriptPath = path.resolve(process.cwd(), 'scripts', 'generate-release-manifest.mjs');
+    await execFileAsync(process.execPath, [
+        scriptPath,
+        '--dir', tmpDir,
+        '--tag', 'v0.2.0',
+        '--repo', 'thesamehosuh/xratu',
+        '--published-at', '2026-12-08T21:00:00Z',
+    ]);
+
+    const manifestRaw = JSON.parse(await readFile(path.join(tmpDir, 'latest.json'), 'utf8'));
+    const manifest = updateManifestSchema.parse(manifestRaw);
+    assert.equal(manifest.version, '0.2.0');
+    assert.equal(manifest.tag, 'v0.2.0');
+    assert.equal(manifest.releaseUrl, 'https://github.com/thesamehosuh/xratu/releases/tag/v0.2.0');
+    assert.equal(manifest.assets['win32-x64']?.sha256, sha256Hex(winBytes));
+    assert.equal(manifest.assets['win32-x64']?.installKind, 'nsis');
+    assert.equal(manifest.assets['linux-x64-appimage']?.sha256, sha256Hex(appImageBytes));
+    assert.equal(manifest.assets['linux-x64-deb']?.sha256, sha256Hex(debBytes));
+    assert.equal(manifest.assets['darwin-arm64']?.sha256, sha256Hex(macArmBytes));
+    assert.equal(manifest.assets['darwin-x64']?.sha256, sha256Hex(macX64Bytes));
+
+    const sums = await readFile(path.join(tmpDir, 'SHA256SUMS.txt'), 'utf8');
+    assert.ok(sums.includes(`${sha256Hex(winBytes)}  xratu-0.2.0-win-x64.exe`));
+    assert.ok(sums.includes(`${sha256Hex(appImageBytes)}  xratu-0.2.0-linux-x64.AppImage`));
+});

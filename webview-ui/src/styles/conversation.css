@@ -1,0 +1,456 @@
+.conversation-work,.conversation-entry { min-width:0; }
+.conversation-entry:empty,
+.msg.assistant > .steps:not(:has(> :not(.conversation-entry:empty))) { display:none; }
+.assistant-prose.fade-in {
+    animation: xratu-fade-in var(--xratu-dur-3) var(--xratu-ease-settle);
+}
+@media (prefers-reduced-motion: reduce) {
+    .assistant-prose.fade-in { animation:none; }
+}
+.conversation-work { position:relative; }
+.conversation-work-group .step-group-body { padding-block:4px; }
+.conversation-work-group .step { margin-block:3px; }
+.step > summary .sum-row { min-height:24px; line-height:20px; }
+.step > summary .sum-row > :is(.step-label,.step-cmd,.conversation-work-summary) { line-height:20px; }
+.conversation-work-summary { min-height:20px; line-height:20px; }
+.conversation-work-group > summary .step-chev { margin-inline-start:0; }
+.conversation-work-summary { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--vscode-descriptionForeground); font-size:inherit; }
+.conversation-work-group > summary .conversation-work-summary { flex:1; }
+.conversation-advanced > summary:focus-visible { outline:1px solid var(--vscode-focusBorder,var(--vscode-textLink-foreground)); outline-offset:3px; }
+.activity-filters { display:flex; align-items:center; gap:8px; max-width:700px; margin:0 auto 16px; position:sticky; inset-block-start:0; z-index:10; background:var(--page-backdrop,var(--page-canvas)); padding-block:14px 10px; border-block-end:1px solid var(--page-line); box-shadow:0 -18px 0 var(--page-canvas); }
+.activity-search-box { flex:1; min-width:0; display:flex; align-items:center; gap:7px; padding:0 9px; min-height:32px; border:1px solid var(--page-line); border-radius:7px; background:var(--vscode-input-background,var(--page-surface)); color:var(--vscode-input-foreground); transition:border-color .15s; }
+.activity-search-box:focus-within { border-color:var(--surface-accent); }
+.activity-search-icon { flex-shrink:0; color:var(--vscode-descriptionForeground); }
+.activity-filters .dropdown-trigger,.conversation-preference .dropdown-trigger { min-width:0; min-height:32px; border:1px solid var(--page-line); border-radius:7px; background:var(--vscode-input-background,var(--page-surface)); color:var(--vscode-input-foreground); padding:5px 9px; font:inherit; font-size:var(--xratu-fs-md); }
+.activity-filters input { flex:1; width:0; min-width:0; border:0; background:transparent; color:inherit; padding:5px 0; font:inherit; font-size:var(--xratu-fs-md); outline:none; }
+.activity-search-clear { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--vscode-descriptionForeground); cursor:pointer; flex-shrink:0; }
+.activity-search-clear:hover { background:var(--vscode-list-hoverBackground); color:var(--vscode-foreground); }
+.activity-filters > .dropdown { flex:0 1 auto; max-width:45%; min-width:124px; }
+.conversation-preference { align-items:center; gap:12px; }
+.preferences-page .conversation-preference .settings-nav-main { flex:1; min-width:0; display:flex; align-items:center; gap:6px; }
+.conversation-preference > .dropdown { flex:0 0 160px; max-width:48%; }
+.conversation-advanced { margin-block:8px 16px; }
+.conversation-advanced > summary { cursor:pointer; color:var(--vscode-descriptionForeground); font-size:var(--xratu-fs-md); padding-block:5px; }
+.settings-section-head > .conversation-reset { width:auto; margin-block:0; min-height:24px; padding:2px 6px; gap:5px; font-size:var(--xratu-fs-sm); }
+@container settings-page (max-width:350px) {
+    .conversation-preference:has(.dropdown) { align-items:stretch; flex-direction:column; gap:8px; }
+    .conversation-preference > .dropdown { flex:0 0 auto; max-width:100%; width:100%; }
+}
+
+/* Conversation uses the same quiet row geometry for every tool family (no vertical rails/stripes). */
+:is(.transcript-pane, .desktop-transcript-area) .step > summary { padding-block:2px; }
+:is(.transcript-pane, .desktop-transcript-area) .conversation-work-group .step-group-body {
+    margin-inline-start: 0;
+    padding-block: 4px;
+    padding-inline-start: 23px;
+    border-inline-start: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.completed-steps > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 24px;
+    line-height: 20px;
+    font-size: var(--xratu-fs-sm);
+}
+.completed-steps > summary > .thought-icon-slot:first-child { color: var(--surface-accent); }
+.completed-steps > summary > svg { flex: none; }
+.completed-steps > summary .conversation-work-summary { flex: 1; }
+.completed-steps-time { flex: none; white-space: nowrap; font-size: var(--xratu-fs-xs); line-height: 20px; color: var(--vscode-descriptionForeground); }
+.completed-steps-chev { transition: transform 120ms; }
+.completed-steps[open] > summary .completed-steps-chev { transform: rotate(180deg); }
+.compact-step-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-inline-start: 0;
+    margin-block-start: 2px;
+    padding-block: 4px;
+    padding-inline-start: 23px;
+    padding-inline-end: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    max-height: 28rem;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+.compact-step { min-height: 24px; font-size: var(--xratu-fs-sm); }
+.compact-step > code { font-size: var(--xratu-fs-xs); }
+.compact-step-rich { min-width: 0; }
+.compact-step-rich .conversation-entry { margin: 0; }
+.compact-step-rich .step { margin-block: 1px; }
+.compact-step-expandable { display: block; width: 100%; min-width: 0; }
+.compact-step-expandable > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 24px;
+    line-height: 20px;
+    cursor: pointer;
+    list-style: none;
+    color: var(--vscode-descriptionForeground);
+}
+.compact-step-expandable > summary::-webkit-details-marker { display: none; }
+.compact-step-expandable > summary > .compact-tool-icon { flex-shrink: 0; color: var(--vscode-descriptionForeground); }
+.compact-step-expandable > summary:hover > .compact-tool-icon { color: var(--surface-accent); }
+.compact-step-expandable > summary > code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--xratu-fs-xs);
+    background: transparent;
+    border: 0;
+    padding: 0;
+}
+.compact-step-expandable[open] > summary > .compact-think-chev { transform: rotate(180deg); }
+.compact-tool-body {
+    margin-inline-start: 23px;
+    margin-block: 4px 6px;
+    padding: 2px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+.completed-steps > summary:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+.conversation-work-group .step > summary .step-icon { color:var(--vscode-descriptionForeground); }
+.conversation-work-group .step > summary:hover .step-icon { color:var(--surface-accent); }
+
+.approval-boundary-note { margin-block:8px; color:var(--vscode-descriptionForeground); font-size:var(--xratu-fs-md); line-height:1.6; }
+
+/* One rhythm between tools, answer, decisions and footer; child margins must
+   not stack or disappear through block-margin collapsing. */
+.msg.assistant { display:flex; flex-direction:column; gap:14px; }
+.msg.assistant > :is(.completed-steps,.steps,.msg-content,.decision-stack,.decision-records,.turn-outcome,.msg-footer,.message-attachments) { margin-block:0; }
+.msg.assistant > .decision-stack > .decision-records { margin-block:0; }
+/* Keep live activity rows and the bottom Thinking/Working indicator tight together. */
+.msg.assistant > .steps + .working-row { margin-block-start: -10px; }
+.msg.assistant .msg-content:not(.msg-content-thinking) { line-height:2; }
+
+/* T3 Code-style thinking summaries: live thought preview, settled 1-line preview,
+   expanded Markdown trace, and subtle shimmer on active status lines. */
+@keyframes xratu-live-shine {
+    from { background-position: -4.5rem 0, 0 0; }
+    to { background-position: calc(100% + 4.5rem) 0, 0 0; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    .live-shine {
+        color: transparent;
+        background-image:
+            linear-gradient(to right, transparent, var(--vscode-foreground), transparent),
+            linear-gradient(var(--vscode-descriptionForeground), var(--vscode-descriptionForeground));
+        background-size: 4.5rem 100%, 100% 100%;
+        background-repeat: no-repeat;
+        -webkit-background-clip: text;
+        background-clip: text;
+        animation: xratu-live-shine 1.85s linear infinite;
+    }
+}
+.desktop-app[data-motion="reduced"] .live-shine {
+    animation: none;
+    background: none;
+    color: var(--vscode-descriptionForeground);
+}
+
+/* Fixed 20px icon slot guarantees pixel-accurate vertical centering against 20px line-height text
+   on both single-line and multi-line wrapped rows. */
+.thought-icon-slot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 16px;
+    block-size: 20px;
+    flex-shrink: 0;
+}
+.thought-icon-slot > svg {
+    display: block;
+    flex-shrink: 0;
+}
+
+.conversation-work-group.has-thought-preview > summary {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+}
+.thought-live-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    min-width: 0;
+    width: 100%;
+    min-height: 22px;
+}
+.step-think.is-live-thought > summary .sum-row-thought-live {
+    align-items: flex-start;
+    min-height: 22px;
+}
+.thought-live-text {
+    flex: 1;
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    white-space: normal;
+    word-break: break-word;
+    line-height: 20px;
+    color: var(--vscode-descriptionForeground);
+    font-size: inherit;
+}
+.step-think-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 20px;
+    color: var(--vscode-descriptionForeground);
+}
+.step-think > summary:hover .step-think-preview,
+.step-think > summary:hover .thought-live-text {
+    color: var(--vscode-foreground);
+}
+.working-row {
+    min-height: 24px;
+    line-height: 20px;
+    font-size: var(--xratu-fs-sm);
+}
+.working-row .working-brain-icon {
+    color: var(--vscode-descriptionForeground);
+    flex-shrink: 0;
+}
+
+.completed-steps.is-thought-only > summary > .thought-icon-slot:first-child,
+.completed-steps.is-thought-only > summary > svg:first-child {
+    color: var(--vscode-descriptionForeground);
+}
+.completed-steps.is-thought-only > summary:hover > .thought-icon-slot:first-child,
+.completed-steps.is-thought-only > summary:hover > svg:first-child {
+    color: var(--surface-accent);
+}
+/* T3 Code WorkLogDetails style: frameless indented reasoning prose aligned directly
+   under the label column - no vertical stripe, box border, or tinted card. */
+.completed-steps > .compact-think-trace,
+.conversation-work-group.is-thought-only > .compact-think-trace {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-inline-start: 23px;
+    margin-inline-end: 0;
+    margin-block: 2px 6px;
+    padding: 4px 2px;
+    max-height: 24rem;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    user-select: text;
+}
+.compact-step-think {
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+.compact-step-think > summary {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 24px;
+    line-height: 20px;
+    cursor: pointer;
+    list-style: none;
+    color: var(--vscode-descriptionForeground);
+    font-size: var(--xratu-fs-sm);
+}
+.compact-step-think > summary::-webkit-details-marker {
+    display: none;
+}
+.compact-step-think > summary:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+.compact-step-think > summary .compact-think-icon {
+    flex-shrink: 0;
+    color: var(--vscode-descriptionForeground);
+}
+.compact-step-think > summary:hover .compact-think-icon {
+    color: var(--surface-accent);
+}
+.compact-step-think > summary:hover > .compact-think-preview {
+    color: var(--vscode-foreground);
+}
+.compact-think-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 20px;
+}
+.compact-think-chev {
+    flex-shrink: 0;
+    color: var(--vscode-descriptionForeground);
+    opacity: 0.7;
+    transition: transform 120ms;
+}
+.compact-step-think[open] > summary .compact-think-chev {
+    transform: rotate(180deg);
+}
+.compact-step-think > .compact-think-body {
+    margin-inline-start: 23px;
+    margin-inline-end: 0;
+    margin-block: 2px 6px;
+    padding: 4px 2px;
+    max-height: 24rem;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    user-select: text;
+}
+.step-think .step-dur,
+.compact-step-think .step-dur,
+.compact-think-entry-meta .step-dur {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    border-radius: 0;
+    color: var(--vscode-descriptionForeground);
+    opacity: 0.78;
+}
+.compact-think-entry {
+    font-size: var(--xratu-fs-sm);
+    line-height: 1.625;
+    color: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
+}
+.compact-think-entry-meta {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    margin-block-end: 2px;
+}
+.compact-think-entry + .compact-think-entry {
+    padding-block-start: 8px;
+    border-block-start: 1px solid color-mix(in srgb, var(--page-line) 50%, transparent);
+}
+.msg-content.msg-content-thinking {
+    font-family: var(--xratu-font-ui);
+    font-size: var(--xratu-fs-sm);
+    line-height: 1.625;
+    color: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
+}
+.msg-content.msg-content-thinking :is(p, ul, ol, pre, blockquote),
+.compact-think-entry :is(p, ul, ol, pre, blockquote),
+.step-think-content :is(p, ul, ol, pre, blockquote) {
+    margin: 0.45rem 0;
+}
+.msg-content.msg-content-thinking > :first-child,
+.compact-think-entry :is(p, ul, ol, pre, blockquote):first-child,
+.step-think-content :is(p, ul, ol, pre, blockquote):first-child {
+    margin-top: 0;
+}
+.msg-content.msg-content-thinking > :last-child,
+.compact-think-entry :is(p, ul, ol, pre, blockquote):last-child,
+.step-think-content :is(p, ul, ol, pre, blockquote):last-child {
+    margin-bottom: 0;
+}
+.msg-content.msg-content-thinking :is(h1, h2, h3, h4, h5, h6),
+.compact-think-entry :is(h1, h2, h3, h4, h5, h6),
+.step-think-content :is(h1, h2, h3, h4, h5, h6) {
+    margin: 0.7rem 0 0.3rem;
+    font-size: 1em;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--vscode-foreground);
+}
+.msg-content.msg-content-thinking :is(h1, h2, h3, h4, h5, h6):first-child,
+.compact-think-entry :is(h1, h2, h3, h4, h5, h6):first-child,
+.step-think-content :is(h1, h2, h3, h4, h5, h6):first-child {
+    margin-top: 0;
+}
+.msg-content.msg-content-thinking :is(ul, ol),
+.compact-think-entry :is(ul, ol),
+.step-think-content :is(ul, ol) {
+    padding-inline-start: 18px;
+}
+.msg-content.msg-content-thinking li + li,
+.compact-think-entry li + li,
+.step-think-content li + li {
+    margin-block-start: 2px;
+}
+.msg-content.msg-content-thinking blockquote {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 0;
+    padding-inline-start: 10px;
+    color: var(--vscode-descriptionForeground);
+}
+.msg-content.msg-content-thinking code,
+.compact-think-entry code,
+.step-think-content code {
+    font-size: 0.92em;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--page-ink) 7%, transparent);
+}
+.msg-content.msg-content-thinking pre code,
+.compact-think-entry pre code,
+.step-think-content pre code {
+    font-size: calc(var(--xratu-fs-sm) - 1px);
+    line-height: 1.55;
+    padding: 0;
+    background: transparent;
+}
+.msg-content.msg-content-thinking .code-surface > pre {
+    font-size: calc(var(--xratu-fs-sm) - 1px);
+    line-height: 1.55;
+    padding: 8px 10px;
+}
+.compact-think-pre {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    padding: 0;
+}
+:is(.transcript-pane, .desktop-transcript-area) .step.step-think {
+    font-size: var(--xratu-fs-sm);
+}
+:is(.transcript-pane, .desktop-transcript-area) .step-think[open] > .step-think-body {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    margin-inline-start: 23px;
+    margin-inline-end: 0;
+    margin-block: 2px 6px;
+    padding: 4px 2px;
+    max-height: 24rem;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    user-select: text;
+}
+:is(.transcript-pane, .desktop-transcript-area) .step-think-content {
+    font-size: var(--xratu-fs-sm);
+    line-height: 1.625;
+    color: color-mix(in srgb, var(--vscode-foreground) 84%, transparent);
+}

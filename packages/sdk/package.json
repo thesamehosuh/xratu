@@ -1,0 +1,24 @@
+{
+  "name": "@xratu/sdk",
+  "version": "0.1.0",
+  "description": "TypeScript SDK for calling Xratu Desktop and headless Xratu with full capabilities",
+  "license": "Apache-2.0",
+  "main": "out/index.js",
+  "types": "out/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./out/index.d.ts",
+      "default": "./out/index.js"
+    }
+  },
+  "files": [
+    "out"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p . --noEmit",
+    "build": "tsc -p ."
+  }
+}

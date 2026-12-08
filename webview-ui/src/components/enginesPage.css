@@ -1,0 +1,30 @@
+.engines-page .engine-main { display:flex; flex-direction:column; gap:20px; min-width:0; }
+.engines-page .engine-card { display:flex; flex-direction:column; gap:0; min-width:0; padding:20px; border:1px solid var(--page-line); border-radius:12px; background:transparent; }
+.engines-page .engine-heading { display:flex; align-items:center; gap:12px; min-width:0; }
+.engines-page .engine-heading > :is(img,svg) { width:24px; height:24px; flex-shrink:0; color:var(--page-muted); }
+.engines-page .engine-heading h3 { margin:0; font-size:18px; font-weight:600; }
+.engines-page :is(.engine-status,.engine-active) { margin-inline-start:auto; display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--page-muted); }
+.engines-page .engine-active { color:var(--surface-accent); }
+.engines-page .engine-status:is(.failed,.unsupported) { color:var(--vscode-editorWarning-foreground); }
+.engines-page .engine-features { display:flex; flex-wrap:wrap; gap:8px 18px; margin-block:20px 16px; font-size:11px; color:var(--page-muted); }
+.engines-page .engine-facts .kv { display:flex; justify-content:space-between; align-items:baseline; gap:12px; padding-block:6px; font-size:12px; }
+.engines-page .engine-facts .kv > :first-child { color:var(--page-muted); }
+.engines-page .engine-facts .kv > :last-child { min-width:0; overflow-wrap:anywhere; text-align:end; }
+.engines-page .engine-facts code { background:transparent; padding:0; font-size:11px; }
+.engines-page .engine-footer { display:flex; flex-wrap:wrap; gap:10px; margin-block-start:16px; }
+.engines-page .engine-action { display:inline-flex; align-items:center; justify-content:center; gap:7px; width:auto; min-height:35px; padding:7px 13px; border:1px solid var(--page-line); border-radius:8px; background:transparent; color:var(--page-ink); font:inherit; font-size:12px; line-height:1.65; white-space:nowrap; }
+.engines-page .engine-action:hover:not(:disabled) { background:var(--vscode-toolbar-hoverBackground,color-mix(in srgb,var(--page-ink) 6%,transparent)); }
+.engines-page .engine-action:disabled { opacity:.5; cursor:default; }
+.engines-page .engine-inspector { background:transparent; }
+.engines-page .engine-inspector h3 { font-size:14px; margin:0 0 16px; }
+.engines-page .engine-inspector .kv { border:0; padding-block:6px; }
+.engines-page .engine-installation { margin-block-start:20px; padding-block-start:20px; border-block-start:1px solid var(--page-line); }
+.engines-page .engine-installation label { display:block; color:var(--page-muted); font-size:11px; margin-block-end:7px; }
+.engines-page .engine-installation input { display:block; width:100%; min-width:0; background:transparent; color:var(--page-ink); border:1px solid var(--page-line); border-radius:8px; padding:9px 10px; font:inherit; font-size:12px; }
+.engines-page .engine-install-actions { display:flex; flex-wrap:wrap; gap:8px; margin-block-start:14px; }
+.engines-page .engine-maintenance { margin-block-start:20px; font-size:12px; }
+.engines-page .engine-maintenance > summary { color:var(--page-muted); cursor:pointer; }
+.engines-page .engine-install-source { display:flex; flex-direction:column; gap:6px; color:var(--page-muted); margin-block:10px; }
+.engines-page .engine-version { display:block; margin-block-start:12px; font-size:12px; background:transparent; }
+.engines-page .engine-remove-confirm p { margin-block:12px; }
+.engines-page .setup-install { margin-block-start:16px; }

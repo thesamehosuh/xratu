@@ -1,0 +1,1383 @@
+/* Xratu Desktop - Tailwind v4 layer (preflight deliberately omitted so
+   legacy theme.css / app.css rules stay untouched during incremental adoption)
+   + Unified Elevation Hierarchy, Sliding-Pill Controls, Popover Motion,
+   Cross-Thread Dynamic Island, and Tactile Micro-Interactions. */
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css";
+
+@theme {
+    --color-xratu-accent: var(--surface-accent, var(--xratu-accent, #14e3c8));
+    --color-xratu-accent-strong: var(--xratu-accent-strong, #2af0d6);
+    --color-xratu-surface: var(--page-surface, #161a1d);
+    --color-xratu-canvas: var(--page-canvas, #111315);
+    --color-xratu-line: var(--page-line, rgba(255, 255, 255, 0.12));
+    --color-xratu-ink: var(--vscode-foreground, #e8ecef);
+    --color-xratu-muted: var(--vscode-descriptionForeground, #8b98a5);
+    --color-xratu-add: var(--xratu-diff-add, #3fb950);
+    --color-xratu-del: var(--xratu-diff-del, #f85149);
+    --font-xratu-ui: var(--xratu-font-ui, 'Vazirmatn', system-ui, sans-serif);
+    --radius-xratu: var(--xratu-radius, 10px);
+    --radius-xratu-sm: var(--xratu-radius-sm, 7px);
+}
+
+/* ============================================================================
+   1. Global Translucent Elevation Hierarchy (Relations Across All Surfaces)
+   - Tier 1 panes (sidebar, inspector, terminal) stay alpha < 180 via app.css.
+   - Tier 2 cards get a unified subtle specular top rim and smooth hover polish.
+   - Tier 3 floating overlays & popovers share crisp high-legibility frosted
+     glass (alpha ~227-235, strictly < 255 so wallpaper breathes through while
+     blocking background text bleed-through).
+   - Tier 4 modal scrims share a calm blurred dim veil.
+   ============================================================================ */
+.desktop-app {
+    --desktop-floating: color-mix(in srgb, var(--page-canvas, #111518) 89%, transparent);
+    --xratu-shadow-float: 0 16px 42px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.22);
+    --xratu-shadow-modal: 0 26px 70px rgba(0, 0, 0, 0.52), 0 4px 14px rgba(0, 0, 0, 0.26);
+}
+
+.desktop-app[data-color-scheme="light"] {
+    --desktop-floating: color-mix(in srgb, #ffffff 98%, transparent);
+    --xratu-shadow-float: 0 12px 32px -6px rgba(15, 23, 42, 0.11), 0 2px 6px rgba(15, 23, 42, 0.04);
+    --xratu-shadow-modal: 0 24px 64px -12px rgba(15, 23, 42, 0.15), 0 4px 14px rgba(15, 23, 42, 0.05);
+}
+
+/* Tier 4 modal & palette backdrops */
+.desktop-app .desktop-palette-backdrop,
+.desktop-app .compact-dialog-backdrop {
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.desktop-app .desktop-palette-backdrop {
+    background: rgba(5, 9, 13, 0.48);
+}
+
+.desktop-app[data-color-scheme="light"] .desktop-palette-backdrop {
+    background: rgba(15, 23, 42, 0.16);
+}
+
+/* Tier 3 floating overlays & popovers unified glass */
+.desktop-app :is(
+    .desktop-palette-dialog,
+    .desktop-context-menu,
+    .dropdown-list.dropdown-portal,
+    .xratu-proxy-popover,
+    .desktop-ws-card,
+    .model-pop,
+    .xratu-picker-engine-dock,
+    .desktop-island-root
+) {
+    background: var(--desktop-floating);
+    backdrop-filter: blur(22px) saturate(145%);
+    -webkit-backdrop-filter: blur(22px) saturate(145%);
+    box-shadow: var(--xratu-shadow-float);
+}
+
+/* Allow smooth height animation on bottom terminal drawer (JS clamps >= 150px) */
+.desktop-app .desktop-terminal-drawer {
+    min-block-size: 0;
+}
+
+.desktop-app :is(
+    .desktop-settings-modal,
+    .desktop-add-project-modal,
+    .desktop-utility-modal,
+    .desktop-detail-popup
+) {
+    box-shadow: var(--xratu-shadow-modal);
+}
+
+/* ============================================================================
+   2. Flat 2D Keycaps (<kbd>) & Surface Icon Badges
+   ============================================================================ */
+.desktop-app :is(.desktop-palette-kbd, .desktop-context-menu-kbd, .desktop-palette-foot kbd, .model-hotkey) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-inline-size: 20px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    border: 1px solid color-mix(in srgb, var(--page-ink) 12%, var(--page-line));
+    background: color-mix(in srgb, var(--page-ink) 5%, transparent);
+    box-shadow: none;
+    font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.45;
+    color: var(--vscode-descriptionForeground);
+}
+
+.xratu-surface-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 38px;
+    block-size: 38px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--surface-accent, #14e3c8) 26%, var(--page-line));
+    background: color-mix(in srgb, var(--surface-accent, #14e3c8) 12%, transparent);
+    color: var(--surface-accent, #14e3c8);
+    flex-shrink: 0;
+}
+
+/* ============================================================================
+   3. Flat 2D Sliding-Pill Indicator (RTL-Safe, Zero Modal/Scroll Drift)
+   Shared across SettingsSegmented, ThinkingSegControl, Command Palette modes,
+   Add Project tabs, Network/Ecosystem/MCP tabs, and Right Surface Panel tabs.
+   ============================================================================ */
+.desktop-app .xratu-sliding-pill,
+.desktop-app .xratu-segmented-slider.xratu-sliding-pill {
+    position: absolute;
+    inset: auto;
+    top: 0;
+    left: 0;
+    right: auto;
+    bottom: auto;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 17%, transparent);
+    box-shadow: none;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0;
+    will-change: transform, width;
+}
+
+.desktop-app .xratu-sliding-pill[data-animated="true"] {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 140ms ease;
+}
+
+.desktop-app[data-color-scheme="light"] .xratu-sliding-pill,
+.desktop-app[data-color-scheme="light"] .xratu-segmented-slider.xratu-sliding-pill {
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.desktop-app[data-color-scheme="light"] .desktop-palette-modes:has(> .xratu-sliding-pill) .desktop-palette-mode.active,
+.desktop-app[data-color-scheme="light"] .desktop-eco-tabs:has(> .xratu-sliding-pill) .desktop-eco-tab.active,
+.desktop-app[data-color-scheme="light"] .desktop-surface-tabs:has(> .xratu-sliding-pill) .desktop-surface-tab.active {
+    color: #18181b;
+    font-weight: 560;
+}
+
+/* Command Palette mode strip */
+.desktop-palette-modes {
+    position: relative;
+}
+
+.desktop-palette-mode {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: color 140ms ease;
+}
+
+.desktop-palette-modes:has(> .xratu-sliding-pill) .desktop-palette-mode.active {
+    background: transparent !important;
+    color: var(--surface-accent, var(--page-ink));
+}
+
+.desktop-palette-mode-count {
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--page-ink) 8%, transparent);
+    color: var(--vscode-descriptionForeground);
+    line-height: 1.45;
+}
+
+.desktop-palette-mode.active .desktop-palette-mode-count {
+    background: color-mix(in srgb, var(--surface-accent, #14e3c8) 18%, transparent);
+    color: var(--surface-accent, var(--page-ink));
+}
+
+/* Unified .desktop-eco-tabs across Network, Ecosystem, MCP, and Add Project */
+.desktop-eco-tabs {
+    position: relative;
+}
+
+.desktop-eco-tab {
+    position: relative;
+    z-index: 1;
+    transition: color 140ms ease;
+}
+
+.desktop-eco-tabs:has(> .xratu-sliding-pill) .desktop-eco-tab.active {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    color: var(--surface-accent, var(--page-ink));
+}
+
+.xratu-add-hero {
+    align-items: flex-start;
+    gap: 12px;
+    padding-block-start: 4px;
+}
+
+/* Right Surface Panel tab bar */
+.desktop-surface-tabs {
+    position: relative;
+}
+
+.desktop-surface-tab {
+    position: relative;
+    z-index: 1;
+}
+
+.desktop-surface-tabs:has(> .xratu-sliding-pill) .desktop-surface-tab.active {
+    background: transparent !important;
+    border-color: transparent !important;
+}
+
+.desktop-surface-tab-pill {
+    border-radius: 7px;
+}
+
+/* Vertical Navigation Rail Unified Active Accent Bar (Settings + Sidebar) */
+.desktop-settings-nav .desktop-settings-item {
+    position: relative;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+
+.desktop-settings-nav .desktop-settings-item::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 2px;
+    inset-block: 6px;
+    inline-size: 2.5px;
+    border-radius: 999px;
+    background: var(--surface-accent, var(--xratu-accent, #14e3c8));
+    opacity: 0;
+    transform: scaleY(0.35);
+    transition: opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.desktop-settings-nav .desktop-settings-item.active::before {
+    opacity: 1;
+    transform: scaleY(1);
+}
+
+.desktop-settings-nav .desktop-settings-item.active svg {
+    color: var(--surface-accent, var(--xratu-accent, #14e3c8));
+}
+
+/* ============================================================================
+   4. Modern Dropdown, Switch, Chevron & Tactile Controls
+   ============================================================================ */
+.dropdown-caret,
+.xratu-proxy-pill-caret,
+.desktop-ws-chev {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dropdown-caret.is-open,
+.xratu-proxy-pill.is-open .xratu-proxy-pill-caret,
+.desktop-ws-chev.is-open {
+    transform: rotate(180deg);
+}
+
+.dropdown-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.dropdown-option-main {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dropdown-option-check {
+    color: var(--surface-accent, var(--xratu-accent, #14e3c8));
+    flex-shrink: 0;
+}
+
+/* Flat 2D switch thumb with subtle squish on press */
+.xratu-switch .xratu-switch-thumb {
+    box-shadow: none;
+    transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 130ms ease;
+}
+
+.xratu-switch:not(:disabled):active .xratu-switch-thumb {
+    width: 19px;
+}
+
+.xratu-switch.is-on:not(:disabled):active .xratu-switch-thumb {
+    transform: translateX(13px);
+}
+
+[dir="rtl"] .xratu-switch.is-on:not(:disabled):active .xratu-switch-thumb {
+    transform: translateX(-13px);
+}
+
+/* ============================================================================
+   5. Unified Click & Tap Physics Across Every Interactive Item
+   ============================================================================ */
+/* Primary, ghost, toolbar, trigger & island buttons */
+/* Interactive button & item transitions (no click zoom-back-and-in scaling) */
+.desktop-app :is(
+    .settings-primary-action,
+    .settings-ghost-action,
+    .desktop-island-btn,
+    .ghost-btn,
+    .icon-btn,
+    .send-btn,
+    .dropdown-trigger,
+    .xratu-proxy-pill,
+    .xratu-sidebar-rail-btn,
+    .desktop-surface-add
+) {
+    transition: background-color 140ms ease,
+        border-color 140ms ease,
+        color 140ms ease;
+}
+
+/* Segmented controls & tab buttons */
+.desktop-app :is(
+    .xratu-segmented-btn,
+    .desktop-eco-tab,
+    .desktop-palette-mode,
+    .desktop-surface-tab-btn,
+    .desktop-terminal-tab-btn,
+    .thinking-seg-opt
+) {
+    transition: color 140ms ease,
+        background-color 140ms ease;
+}
+
+/* Clickable list rows, sidebar items, settings nav items, menus & options */
+.desktop-app :is(
+    .xratu-thread-card-btn,
+    .desktop-settings-nav .desktop-settings-item,
+    .desktop-palette-item,
+    .desktop-context-menu-item,
+    .dropdown-option,
+    .desktop-ws-card-row,
+    .desktop-ws-list-btn,
+    .desktop-surface-picker-item,
+    .model-item,
+    .model-picker-scope,
+    .xratu-picker-dock-btn,
+    .xratu-proxy-pop-option,
+    .xratu-proxy-pop-node,
+    .desktop-slash-help-row,
+    .desktop-agent-group-toggle,
+    .desktop-agent-row,
+    .xratu-onboarding-path
+) {
+    transition: background-color 135ms ease,
+        border-color 135ms ease,
+        color 135ms ease;
+}
+
+/* ============================================================================
+   6. Borderless Integrated Network Route Map & Centered Engine Action
+   ============================================================================ */
+@keyframes xratu-beam-flow {
+    from { stroke-dashoffset: 180; }
+    to { stroke-dashoffset: 0; }
+}
+
+.desktop-app .routing-page .route-map.xratu-telemetry-stage {
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 4px 12px;
+    margin-block: 0 6px;
+    border: 0;
+    border-block-end: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.desktop-app .routing-page .xratu-telemetry-stage .xratu-route-map-actions {
+    display: flex;
+    inline-size: 100%;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    margin-inline: 0;
+    margin-block-start: 2px;
+}
+
+.xratu-telemetry-nodes {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    inline-size: 100%;
+}
+
+.xratu-telemetry-node {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    min-inline-size: 64px;
+    text-align: center;
+    flex-shrink: 0;
+}
+
+.xratu-telemetry-node.is-hub {
+    min-inline-size: 110px;
+}
+
+.xratu-route-medallion {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 36px;
+    block-size: 36px;
+    border: 0;
+    background: transparent;
+    color: var(--page-ink);
+    transition: color 180ms ease;
+}
+
+.xratu-route-medallion.is-hub {
+    inline-size: 40px;
+    block-size: 40px;
+    color: var(--surface-accent, #14e3c8);
+}
+
+.xratu-telemetry-stage.is-warning .xratu-route-medallion.is-hub {
+    color: #f59e0b;
+}
+
+.xratu-telemetry-stage.is-offline .xratu-route-medallion.is-hub,
+.xratu-telemetry-stage.is-error .xratu-route-medallion.is-hub {
+    color: var(--vscode-descriptionForeground);
+}
+
+.xratu-route-node-label {
+    font-size: 11.5px;
+    color: var(--vscode-descriptionForeground);
+}
+
+.xratu-route-sub-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    background: color-mix(in srgb, var(--page-ink) 6%, transparent);
+    color: var(--vscode-descriptionForeground);
+}
+
+.xratu-beam-wire {
+    flex: 1;
+    min-inline-size: 36px;
+    block-size: 30px;
+    display: block;
+    overflow: visible;
+}
+
+[dir="rtl"] .xratu-beam-wire {
+    transform: scaleX(-1);
+}
+
+.xratu-beam-track {
+    fill: none;
+    stroke: color-mix(in srgb, var(--page-line, rgba(255, 255, 255, 0.16)) 90%, transparent);
+    stroke-width: 1.5;
+    transition: stroke 220ms ease, opacity 220ms ease;
+}
+
+.xratu-beam-wire.is-offline .xratu-beam-track {
+    stroke-dasharray: 4 4;
+    opacity: 0.5;
+}
+
+.xratu-beam-glow {
+    fill: none;
+    stroke-width: 6;
+    stroke-linecap: round;
+    stroke-dasharray: 38 142;
+    opacity: 0.36;
+    filter: blur(2.5px);
+    animation: xratu-beam-flow 1.65s linear infinite;
+    transition: opacity 240ms ease;
+}
+
+.xratu-beam-pulse {
+    fill: none;
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-dasharray: 38 142;
+    animation: xratu-beam-flow 1.65s linear infinite;
+    transition: opacity 240ms ease;
+}
+
+.xratu-beam-wire.is-warning .xratu-beam-glow,
+.xratu-beam-wire.is-warning .xratu-beam-pulse {
+    animation-duration: 2.1s;
+}
+
+.xratu-beam-wire.is-offline .xratu-beam-glow,
+.xratu-beam-wire.is-error .xratu-beam-glow,
+.xratu-beam-wire.is-offline .xratu-beam-pulse,
+.xratu-beam-wire.is-error .xratu-beam-pulse {
+    opacity: 0;
+    animation: none;
+}
+
+/* ============================================================================
+   7. View Transitions API Circular Theme Ripple (Animate UI Theme Toggler)
+   ============================================================================ */
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+    z-index: 9999;
+}
+
+/* ============================================================================
+   8. Motion Primitives Spotlight / MagicCard Pointer Sheen
+   ============================================================================ */
+.xratu-spotlight,
+.desktop-surface-picker-item,
+.desktop-theme-card,
+.desktop-welcome-card {
+    position: relative;
+    overflow: hidden;
+    transition: transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 170ms ease,
+        background-color 170ms ease,
+        box-shadow 200ms ease;
+}
+
+.xratu-spotlight::after,
+.desktop-surface-picker-item::after,
+.desktop-theme-card::after,
+.desktop-welcome-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(
+        220px circle at var(--xr-mx, 50%) var(--xr-my, 50%),
+        color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 12%, transparent),
+        transparent 72%
+    );
+    transition: opacity 220ms ease;
+    z-index: 0;
+}
+
+.xratu-spotlight:hover::after,
+.desktop-surface-picker-item:hover::after,
+.desktop-theme-card:hover::after,
+.desktop-welcome-card:hover::after {
+    opacity: 1;
+}
+
+.desktop-surface-picker-item:hover,
+.desktop-theme-card:hover,
+.desktop-welcome-card:hover {
+    transform: translateY(-1px);
+}
+
+/* ============================================================================
+   9. Kokonut UI Hold-to-Confirm Button & BorderTrail (Opt-in Only)
+   ============================================================================ */
+@keyframes xratu-border-trail-spin {
+    to { transform: rotate(360deg); }
+}
+
+.xratu-border-trail {
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1.5px;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 2;
+    opacity: 0;
+    transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+}
+
+.xratu-border-trail.is-active {
+    opacity: 1;
+}
+
+.xratu-border-trail::before {
+    content: "";
+    position: absolute;
+    inset: -120%;
+    background: conic-gradient(
+        from 0deg,
+        transparent 0deg 290deg,
+        color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 22%, transparent) 312deg,
+        var(--surface-accent, var(--xratu-accent, #14e3c8)) 348deg,
+        color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 40%, #fff) 356deg,
+        transparent 360deg
+    );
+    animation: xratu-border-trail-spin 2.6s linear infinite;
+}
+
+.xratu-border-trail.is-warning::before {
+    background: conic-gradient(
+        from 0deg,
+        transparent 0deg 290deg,
+        color-mix(in srgb, #f59e0b 24%, transparent) 312deg,
+        #f59e0b 348deg,
+        #fde68a 356deg,
+        transparent 360deg
+    );
+}
+
+.xratu-hold-btn {
+    position: relative;
+    overflow: hidden;
+    user-select: none;
+}
+
+.xratu-hold-fill {
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, var(--xratu-diff-del, #f85149) 32%, transparent);
+    transform-origin: left center;
+    pointer-events: none;
+    transition: transform 120ms ease-out;
+}
+
+[dir="rtl"] .xratu-hold-fill {
+    transform-origin: right center;
+}
+
+.xratu-hold-btn.is-holding .xratu-hold-fill {
+    transition: none;
+}
+
+.xratu-hold-content {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* ============================================================================
+   10. Transcript Edge Fade
+   ============================================================================ */
+.desktop-transcript-area > .messages {
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        #000 18px,
+        #000 calc(100% - 22px),
+        transparent 100%
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent 0px,
+        #000 18px,
+        #000 calc(100% - 22px),
+        transparent 100%
+    );
+}
+
+/* ============================================================================
+   11. Framed Cross-Thread Dynamic Island & Bottom-End Toast Stack
+   Anchored strictly inside .desktop-thread-column below the 46px header
+   using a static flex wrapper so horizontal centering NEVER conflicts with
+   Motion's inline transform and the island NEVER crosses the window titlebar.
+   ============================================================================ */
+.desktop-thread-column {
+    position: relative;
+}
+
+.desktop-island-anchor {
+    position: absolute;
+    inset-block-start: 56px;
+    inset-inline: 16px;
+    z-index: 65;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    pointer-events: none;
+}
+
+.desktop-app .desktop-island-root {
+    pointer-events: auto;
+    width: auto;
+    max-width: min(432px, 100%);
+    border-radius: 16px;
+    border: 1px solid color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 32%, var(--page-line));
+    background: color-mix(in srgb, var(--page-canvas, #111518) 95%, transparent);
+    color: var(--vscode-foreground, #e8ecef);
+    -webkit-app-region: no-drag;
+    overflow: hidden;
+}
+
+.desktop-app[data-color-scheme="light"] .desktop-island-root {
+    background: color-mix(in srgb, #ffffff 96%, transparent);
+    border-color: color-mix(in srgb, var(--surface-accent, #0d7c74) 24%, rgba(15, 23, 42, 0.10));
+    box-shadow: 0 10px 28px -6px rgba(15, 23, 42, 0.13), 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+.desktop-island-root.is-attention {
+    border-color: color-mix(in srgb, #f59e0b 46%, var(--page-line));
+}
+
+.desktop-island-root.is-expanded {
+    width: min(416px, 100%);
+}
+
+.desktop-island-shell {
+    display: flex;
+    flex-direction: column;
+}
+
+.desktop-island-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 11px;
+}
+
+.desktop-island-summary {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    padding: 2px 0;
+    cursor: pointer;
+    text-align: start;
+}
+
+.desktop-island-accent-ico {
+    color: #f59e0b;
+    flex-shrink: 0;
+}
+
+.desktop-island-origin {
+    min-width: 0;
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.desktop-island-origin strong {
+    font-weight: 600;
+    flex-shrink: 0;
+    max-width: 130px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.desktop-island-origin > span:last-child {
+    color: var(--vscode-descriptionForeground, #94a3b8);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.desktop-island-sep {
+    opacity: 0.45;
+    flex-shrink: 0;
+}
+
+.desktop-island-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    background: color-mix(in srgb, var(--surface-accent, #14e3c8) 14%, transparent);
+    color: var(--surface-accent, #14e3c8);
+    flex-shrink: 0;
+}
+
+.desktop-island-chev {
+    color: var(--vscode-descriptionForeground, #94a3b8);
+    flex-shrink: 0;
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.desktop-island-chev.is-open {
+    transform: rotate(180deg);
+}
+
+.desktop-island-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 11px;
+    color: var(--vscode-descriptionForeground, #94a3b8);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+}
+
+.desktop-island-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.desktop-island-icon-btn:hover {
+    background: color-mix(in srgb, var(--page-ink, #fff) 10%, transparent);
+}
+
+.desktop-island-body {
+    border-top: 1px solid color-mix(in srgb, var(--page-line, rgba(255, 255, 255, 0.12)) 80%, transparent);
+}
+
+.desktop-island-target {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 12px 6px;
+}
+
+.desktop-island-kind {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--vscode-descriptionForeground, #94a3b8);
+}
+
+.desktop-island-count {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--page-ink, #fff) 10%, transparent);
+}
+
+.desktop-island-code {
+    display: block;
+    font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+    font-size: 11.5px;
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid color-mix(in srgb, var(--page-ink) 7%, transparent);
+    background: color-mix(in srgb, var(--page-ink, #fff) 5%, transparent);
+    color: var(--vscode-foreground, #e8ecef);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.desktop-island-code.is-full {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+.desktop-island-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px 10px;
+}
+
+.desktop-island-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--page-line, rgba(255, 255, 255, 0.14));
+    background: color-mix(in srgb, var(--page-ink, #fff) 5%, transparent);
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.desktop-island-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.desktop-island-btn.is-allow {
+    flex: 1;
+    border-color: color-mix(in srgb, var(--surface-accent, #14e3c8) 32%, transparent);
+    background: color-mix(in srgb, var(--surface-accent, #14e3c8) 18%, transparent);
+    color: var(--surface-accent, #14e3c8);
+    font-weight: 600;
+}
+
+.desktop-island-btn.is-allow:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--surface-accent, #14e3c8) 26%, transparent);
+}
+
+.desktop-island-btn.is-deny:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--xratu-diff-del, #f85149) 45%, transparent);
+    color: var(--xratu-diff-del, #f85149);
+}
+
+.desktop-island-btn.is-open {
+    margin-inline-start: auto;
+}
+
+.desktop-island-download {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 12px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+}
+
+.desktop-island-dl-name {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.desktop-island-dl-pct {
+    font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+    color: var(--surface-accent, #14e3c8);
+    font-weight: 600;
+}
+
+.desktop-activity-island-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--surface-accent, var(--xratu-accent, #14e3c8));
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 55%, transparent);
+    animation: xratu-island-pulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    flex-shrink: 0;
+}
+
+.desktop-island-root.is-attention .desktop-activity-island-dot {
+    background: #f59e0b;
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.55);
+}
+
+@keyframes xratu-island-pulse {
+    0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 55%, transparent); }
+    70% { box-shadow: 0 0 0 6px transparent; }
+    100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.desktop-toast-stack {
+    position: fixed;
+    inset-block-end: 18px;
+    inset-inline-end: 18px;
+    z-index: 280;
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none;
+    max-inline-size: min(380px, calc(100vw - 32px));
+}
+
+.desktop-toast-stack > .desktop-toast {
+    position: static;
+    inset: auto;
+    pointer-events: auto;
+    box-shadow: var(--xratu-shadow-float);
+}
+
+/* ============================================================================
+   12. Calm Ambient Aurora on Welcome Screen
+   ============================================================================ */
+@keyframes xratu-aurora-drift {
+    0%, 100% { transform: translate3d(-4%, -3%, 0) scale(1); }
+    50% { transform: translate3d(4%, 3%, 0) scale(1.06); }
+}
+
+.desktop-welcome-aurora {
+    position: fixed;
+    inset: -12% -10%;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.36;
+    background:
+        radial-gradient(46% 38% at 24% 22%, color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 20%, transparent), transparent 70%),
+        radial-gradient(40% 34% at 78% 72%, color-mix(in srgb, var(--surface-accent, var(--xratu-accent, #14e3c8)) 12%, transparent), transparent 72%);
+    filter: blur(44px);
+    animation: xratu-aurora-drift 16s ease-in-out infinite;
+}
+
+.desktop-app[data-color-scheme="light"] .desktop-welcome-aurora {
+    display: none;
+}
+
+/* ============================================================================
+   13. Lucide Hover Micro-Motions (Round Gear & Refresh Icons Only)
+   ============================================================================ */
+.xratu-sidebar-rail-btn[data-icon-motion="gear"] svg,
+.xratu-refresh-btn svg:is(.lucide-refresh-cw, .lucide-rotate-cw, .lucide-rotate-ccw) {
+    transition: transform 240ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.xratu-sidebar-rail-btn[data-icon-motion="gear"]:hover svg {
+    transform: rotate(55deg);
+}
+
+.xratu-refresh-btn:hover:not(:disabled) svg:is(.lucide-refresh-cw, .lucide-rotate-cw, .lucide-rotate-ccw) {
+    transform: rotate(120deg);
+}
+
+/* ============================================================================
+   14. Strict-CSP-Safe Rolling Number Digit Reels (EN 0-9 + FA ۰-۹)
+   ============================================================================ */
+.xratu-roll-num {
+    display: inline-flex;
+    align-items: baseline;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+}
+
+.xratu-roll-slot {
+    display: inline-block;
+    height: 1.15em;
+    line-height: 1.15em;
+    overflow: hidden;
+    vertical-align: bottom;
+}
+
+.xratu-roll-reel {
+    display: flex;
+    flex-direction: column;
+    height: 11.5em;
+    will-change: transform;
+}
+
+.xratu-roll-digit {
+    display: block;
+    height: 1.15em;
+    line-height: 1.15em;
+    text-align: center;
+}
+
+.xratu-roll-static {
+    display: inline-block;
+    line-height: 1.15em;
+}
+
+/* ============================================================================
+   14b. Multi-Engine Subagent Avatar Circles (Magic UI x T3 Code, Flat 2D)
+   ============================================================================ */
+.xratu-avatar-circles {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    isolation: isolate;
+}
+
+.xratu-avatar-circles > :not(:first-child) {
+    margin-inline-start: -7px;
+    transition: margin-inline-start 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.xratu-avatar-circles.is-sm > :not(:first-child) {
+    margin-inline-start: -6px;
+}
+
+.xratu-avatar-circles.is-xs > :not(:first-child) {
+    margin-inline-start: -5px;
+}
+
+.desktop-agent-group-toggle:hover .xratu-avatar-circles > :not(:first-child),
+.desktop-subsessions-bar:hover .xratu-avatar-circles > :not(:first-child) {
+    margin-inline-start: -4px;
+}
+
+.xratu-agent-avatar {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--page-ink) 13%, var(--page-line));
+    background: color-mix(in srgb, var(--page-canvas, #111518) 92%, var(--page-ink) 8%);
+    box-shadow: 0 0 0 2px var(--page-canvas, #111518);
+    color: var(--page-ink);
+    flex-shrink: 0;
+}
+
+.xratu-agent-avatar.is-sm {
+    inline-size: 20px;
+    block-size: 20px;
+}
+
+.xratu-agent-avatar.is-xs {
+    inline-size: 16px;
+    block-size: 16px;
+    box-shadow: 0 0 0 1.5px var(--page-canvas, #111518);
+}
+
+.xratu-agent-avatar[data-engine="xratu"] {
+    color: var(--surface-accent, #14e3c8);
+}
+
+.xratu-agent-avatar[data-engine="claude"] {
+    color: #e07a5f;
+}
+
+.xratu-agent-avatar[data-engine="codex"] {
+    color: var(--page-ink);
+}
+
+.xratu-agent-avatar[data-engine="opencode"] {
+    color: #60a5fa;
+}
+
+.xratu-agent-avatar[data-engine="antigravity"] {
+    color: #a78bfa;
+}
+
+.desktop-app[data-color-scheme="light"] .xratu-agent-avatar {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.13);
+    box-shadow: 0 0 0 2px #ffffff;
+}
+
+.desktop-app[data-color-scheme="light"] .xratu-agent-avatar[data-engine="claude"] {
+    color: #c2593a;
+}
+
+.desktop-app[data-color-scheme="light"] .xratu-agent-avatar[data-engine="opencode"] {
+    color: #2563eb;
+}
+
+.desktop-app[data-color-scheme="light"] .xratu-agent-avatar[data-engine="antigravity"] {
+    color: #7c3aed;
+}
+
+.xratu-agent-avatar-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+}
+
+.xratu-agent-avatar-glyph .provider-brand-icon {
+    inline-size: 13px;
+    block-size: 13px;
+}
+
+.xratu-agent-avatar.is-sm .xratu-agent-avatar-glyph .provider-brand-icon {
+    inline-size: 11px;
+    block-size: 11px;
+}
+
+.xratu-agent-avatar.is-xs .xratu-agent-avatar-glyph .provider-brand-icon {
+    inline-size: 10px;
+    block-size: 10px;
+}
+
+.xratu-agent-avatar-dot {
+    position: absolute;
+    inset-block-end: -1px;
+    inset-inline-end: -1px;
+    inline-size: 7px;
+    block-size: 7px;
+    border-radius: 999px;
+    background: var(--vscode-descriptionForeground);
+    box-shadow: 0 0 0 1.5px var(--page-canvas, #111518);
+}
+
+.xratu-agent-avatar.is-sm .xratu-agent-avatar-dot,
+.xratu-agent-avatar.is-xs .xratu-agent-avatar-dot {
+    inline-size: 6px;
+    block-size: 6px;
+}
+
+.xratu-agent-avatar-dot[data-tone="running"],
+.xratu-agent-avatar-dot[data-tone="queued"],
+.xratu-agent-avatar-dot[data-tone="stopping"] {
+    background: var(--surface-accent, #14e3c8);
+}
+
+.xratu-agent-avatar-dot[data-tone="waiting"] {
+    background: #f59e0b;
+}
+
+.xratu-agent-avatar-dot[data-tone="complete"] {
+    background: var(--xratu-diff-add, #3fb950);
+}
+
+.xratu-agent-avatar-dot[data-tone="failed"] {
+    background: var(--xratu-diff-del, #f85149);
+}
+
+.xratu-avatar-overflow {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--page-ink) 13%, var(--page-line));
+    background: color-mix(in srgb, var(--page-canvas, #111518) 84%, var(--page-ink) 16%);
+    box-shadow: 0 0 0 2px var(--page-canvas, #111518);
+    color: var(--page-ink);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.xratu-avatar-overflow.is-sm {
+    inline-size: 20px;
+    block-size: 20px;
+    font-size: 9.5px;
+}
+
+.xratu-avatar-overflow.is-xs {
+    inline-size: 16px;
+    block-size: 16px;
+    font-size: 8.5px;
+    box-shadow: 0 0 0 1.5px var(--page-canvas, #111518);
+}
+
+.desktop-agent-group-chevron {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.desktop-agent-group-toggle[aria-expanded="true"] .desktop-agent-group-chevron {
+    transform: rotate(180deg);
+}
+
+.desktop-subsession-engine-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.xratu-thread-mini-badge.is-agents {
+    padding: 0;
+    background: transparent;
+    border: 0;
+}
+
+/* Unified main-chat composer geometry when attachments are disabled (e.g. sub-sessions). */
+.desktop-app .conversation-panel:not(.empty-conversation) .input-bar:is(
+    :not(.compose-dock:focus-within .input-bar):not(.menu-open):not(.composer-hold-open):not(:has(.is-proxy-pop-open)),
+    .attachment-menu-collapsed
+):not(:has(.has-attachments, .is-editing, .composer-edit-banner)) .composer:not(:has(.attach-btn)) {
+    padding-inline-start: var(--composer-control-inset, 14px);
+}
+
+.desktop-app .composer:not(:has(.attach-btn)) .composer-actions {
+    padding-inline-start: var(--composer-control-inset, 14px);
+}
+
+/* ============================================================================
+   15. Global Reduced-Motion Kill Switch (matches app data-motion="reduced")
+   ============================================================================ */
+.desktop-app[data-motion="reduced"] .xratu-border-trail::before,
+.desktop-app[data-motion="reduced"] .xratu-beam-glow,
+.desktop-app[data-motion="reduced"] .xratu-beam-pulse,
+.desktop-app[data-motion="reduced"] .desktop-welcome-aurora,
+.desktop-app[data-motion="reduced"] .desktop-activity-island-dot,
+.desktop-app[data-motion="reduced"] .stream-tok {
+    animation: none !important;
+    animation-delay: 0ms !important;
+    opacity: 1 !important;
+}
+
+.desktop-app[data-motion="reduced"] .xratu-sliding-pill[data-animated="true"],
+.desktop-app[data-motion="reduced"] .xratu-avatar-circles > :not(:first-child),
+.desktop-app[data-motion="reduced"] .xratu-sidebar-rail-btn svg,
+.desktop-app[data-motion="reduced"] .xratu-refresh-btn svg,
+.desktop-app[data-motion="reduced"] .send-btn svg,
+.desktop-app[data-motion="reduced"] .sidebar-toggle svg {
+    transition: none !important;
+}
+
+.desktop-app[data-motion="reduced"] .xratu-sidebar-rail-btn:hover svg,
+.desktop-app[data-motion="reduced"] .xratu-refresh-btn:hover svg,
+.desktop-app[data-motion="reduced"] .send-btn:hover svg,
+.desktop-app[data-motion="reduced"] .sidebar-toggle:hover svg {
+    transform: none !important;
+}
+
+.desktop-app[data-motion="reduced"] :is(
+    button,
+    .xratu-thread-card-btn,
+    .desktop-surface-picker-item,
+    .desktop-theme-card,
+    .desktop-welcome-card
+):active {
+    transform: none !important;
+}
+
+.desktop-app[data-motion="reduced"] .xratu-spotlight::after,
+.desktop-app[data-motion="reduced"] .desktop-surface-picker-item::after,
+.desktop-app[data-motion="reduced"] .desktop-theme-card::after,
+.desktop-app[data-motion="reduced"] .desktop-welcome-card::after {
+    display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .xratu-border-trail::before,
+    .xratu-beam-glow,
+    .xratu-beam-pulse,
+    .desktop-welcome-aurora,
+    .desktop-activity-island-dot {
+        animation: none !important;
+    }
+
+    .xratu-sliding-pill[data-animated="true"],
+    .xratu-sidebar-rail-btn svg,
+    .xratu-refresh-btn svg,
+    .send-btn svg,
+    .sidebar-toggle svg {
+        transition: none !important;
+    }
+
+    .xratu-sidebar-rail-btn:hover svg,
+    .xratu-refresh-btn:hover svg,
+    .send-btn:hover svg,
+    .sidebar-toggle:hover svg {
+        transform: none !important;
+    }
+}

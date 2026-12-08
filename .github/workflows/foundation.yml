@@ -1,0 +1,142 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run fetch:mihomo
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - name: Electron smoke & window E2E (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a sh -c 'npm run test:electron && npm run test:window'
+      - name: Electron smoke (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: npm run test:electron
+      - name: Window E2E (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: npm run test:window
+
+  installers:
+    name: Package & Verify Installer (${{ matrix.os }} ${{ matrix.arch }})
+    needs: verify
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'build-installers')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: x64
+            mihomo_target: linux-x64
+          - os: windows-latest
+            arch: x64
+            mihomo_target: win32-x64
+            executable: out/installers/win-unpacked/Xratu.exe
+          - os: macos-15
+            arch: arm64
+            mihomo_target: darwin-arm64
+            executable: out/installers/mac-arm64/Xratu.app/Contents/MacOS/Xratu
+          - os: macos-15-intel
+            arch: x64
+            mihomo_target: darwin-x64
+            executable: out/installers/mac/Xratu.app/Contents/MacOS/Xratu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      XRATU_PACKAGED_EXECUTABLE: ${{ matrix.executable }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run fetch:mihomo -- --target ${{ matrix.mihomo_target }}
+      - run: npm run package -- --${{ matrix.arch }}
+      - name: Test Linux AppImage
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          xratu_appimage=(out/installers/*.AppImage)
+          test "${#xratu_appimage[@]}" -eq 1
+          test -f "${xratu_appimage[0]}"
+          XRATU_PACKAGED_EXECUTABLE="${xratu_appimage[0]}" xvfb-run -a npm run test:window
+      - name: Test installed Debian package
+        if: runner.os == 'Linux'
+        run: |
+          xratu_deb=(out/installers/*.deb)
+          test "${#xratu_deb[@]}" -eq 1
+          test -f "${xratu_deb[0]}"
+          docker run --rm --mount "type=bind,src=$PWD/${xratu_deb[0]},dst=/xratu.deb,readonly" ubuntu:22.04 bash -ec '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends /xratu.deb
+            xratu_libraries=$(ldd "/opt/Xratu/xratu-desktop")
+            printf "%s\n" "$xratu_libraries"
+            ! grep -Fq "not found" <<< "$xratu_libraries"
+          '
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "./${xratu_deb[0]}"
+          XRATU_PACKAGED_EXECUTABLE='/opt/Xratu/xratu-desktop' xvfb-run -a npm run test:window
+      - name: Create test Keychain
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          security default-keychain -d user > "$RUNNER_TEMP/xratu-original-keychain"
+          xratu_keychain="$RUNNER_TEMP/xratu-window-test.keychain-db"
+          xratu_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$xratu_password" "$xratu_keychain"
+          security unlock-keychain -p "$xratu_password" "$xratu_keychain"
+          security default-keychain -d user -s "$xratu_keychain"
+      - if: runner.os != 'Linux'
+        env:
+          XRATU_QA_REAL_KEYRING: '1'
+        run: npm run test:window
+      - name: Restore runner Keychain
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [[ -s "$RUNNER_TEMP/xratu-original-keychain" ]]; then
+            xratu_original="$(sed -E 's/^[[:space:]]*"//;s/"[[:space:]]*$//' "$RUNNER_TEMP/xratu-original-keychain")"
+            security default-keychain -d user -s "$xratu_original"
+          fi
+          if [[ -e "$RUNNER_TEMP/xratu-window-test.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/xratu-window-test.keychain-db"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xratu-installer-${{ matrix.os }}-${{ matrix.arch }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            out/installers/*.AppImage
+            out/installers/*.deb
+            out/installers/*.dmg
+            out/installers/*.exe

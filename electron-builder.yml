@@ -1,0 +1,65 @@
+appId: com.xratu.desktop
+productName: Xratu
+icon: desktop/renderer/assets/xratu.png
+directories:
+  output: out/installers
+files:
+  - out/desktop/**/*
+  - LICENSE
+  - THIRD_PARTY_NOTICES.txt
+  - desktop/T3-CODE-LICENSE.txt
+  - desktop/renderer/assets/OFL-Vazirmatn.txt
+extraResources:
+  - from: node_modules/react/LICENSE
+    to: licenses/react.txt
+  - from: node_modules/react-dom/LICENSE
+    to: licenses/react-dom.txt
+  - from: node_modules/scheduler/LICENSE
+    to: licenses/scheduler.txt
+  - from: node_modules/zod/LICENSE
+    to: licenses/zod.txt
+  - from: node_modules/lucide-react/LICENSE
+    to: licenses/lucide-react.txt
+  - from: node_modules/undici/LICENSE
+    to: licenses/undici.txt
+  - from: desktop/resources/licenses/MIHOMO-GPL-3.0.txt
+    to: licenses/MIHOMO-GPL-3.0.txt
+publish: null
+artifactName: xratu-${version}-${os}-${arch}.${ext}
+mac:
+  target: dmg
+  category: public.app-category.developer-tools
+  identity: '-'
+  extraResources:
+    - from: desktop/resources/bin/darwin-${arch}
+      to: bin
+win:
+  target: nsis
+  extraResources:
+    - from: desktop/resources/bin/win32-${arch}
+      to: bin
+    - from: desktop/resources/cli/xratu.cmd
+      to: bin/xratu.cmd
+linux:
+  executableName: xratu-desktop
+  syncDesktopName: true
+  extraResources:
+    - from: desktop/resources/bin/linux-${arch}
+      to: bin
+  target:
+    - AppImage
+    - deb
+  category: Development
+deb:
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libgbm1
+    - libasound2 | libasound2t64
