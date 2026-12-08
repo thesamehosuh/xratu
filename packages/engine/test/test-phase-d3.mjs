@@ -5,6 +5,20 @@ import { browserPoint, browserUrl, browserViewport } from '../out/browserPolicy.
 import { normalizeCheckStatus, pullRequestKey, pullRequestTarget, summarizePullRequestChange } from '../out/pullRequests.js';
 import { computeNextRunAt, parseTimeOfDay } from '../out/scheduler.js';
 
+test('current GPT rates keep cached input as a subset and use standard prices', () => {
+    for (const [model, input, output, cachedInput] of [
+        ['gpt-6.2-astra', 8, 40, 0.4], ['gpt-6.2-sol', 2, 10, 0.1],
+        ['gpt-6.1-sol', 2, 10, 0.1], ['gpt-6.1-terra', 1, 5, 0.05], ['gpt-6-luna', 0.1, 0.5, 0.01],
+    ]) {
+        const resolved = resolvePrice(model);
+        assert.equal(resolved?.price.input, input);
+        assert.equal(resolved?.price.output, output);
+        assert.equal(resolved?.price.cachedInput, cachedInput);
+        const cost = costForUsage(resolved.price, { promptTokens: 1_000_000, completionTokens: 100_000, cachedTokens: 900_000 });
+        assert.ok(Math.abs(cost.amount - (input * 0.1 + cachedInput * 0.9 + output * 0.1)) < 1e-10);
+    }
+});
+
 test('pricing keeps USD and IRT ledgers strictly isolated with cache write premiums and gateway markups', () => {
     // 1. Anthropic 1.25x cache write premium
     const claude = resolvePrice('claude-sonnet-4-6');

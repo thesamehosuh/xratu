@@ -1799,7 +1799,25 @@ export class MihomoManager {
 
     // ── Latency & Target Testing + Smart Exit-IP Hunting ──────────────────────
 
-    async testNodes(options?: {
+    private poolLatencyTest?: Promise<BuiltInProxyStatus>;
+
+    testNodes(options?: {
+        nodeIds?: string[];
+        target?: 'general' | 'opencode';
+        model?: string;
+        useOpenCodeCli?: boolean;
+        limit?: number;
+    }): Promise<BuiltInProxyStatus> {
+        const wholePoolLatency = (!options?.target || options.target === 'general')
+            && !options?.nodeIds?.length && options?.limit === undefined;
+        if (!wholePoolLatency) return this.runNodeTests(options);
+        if (!this.poolLatencyTest) {
+            this.poolLatencyTest = this.runNodeTests(options).finally(() => { this.poolLatencyTest = undefined; });
+        }
+        return this.poolLatencyTest;
+    }
+
+    private async runNodeTests(options?: {
         nodeIds?: string[];
         target?: 'general' | 'opencode';
         model?: string;
@@ -1814,7 +1832,7 @@ export class MihomoManager {
 
         const target = options?.target ?? 'general';
         const probeModel = target === 'opencode' ? normalizeOpenCodeModelSlug(options?.model) : undefined;
-        const limit = Math.max(1, Math.min(100, options?.limit ?? 48));
+        const limit = options?.limit === undefined ? Infinity : Math.max(1, Math.min(100, options.limit));
         const all = this.allNodes().filter((n) => n.enabled);
         const requested = options?.nodeIds?.length
             ? all.filter((n) => options.nodeIds!.includes(n.id))
@@ -1846,6 +1864,7 @@ export class MihomoManager {
                     }
                 }
             }));
+            this.emitStatus();
         }
         // Also probe Direct (no proxy) when testing the pool for OpenCode free models.
         if (target === 'opencode' && probeModel && !options?.nodeIds?.length) {
@@ -1876,16 +1895,13 @@ export class MihomoManager {
         }
 
         await this.saveReputation();
-        // Auto-recover active/opencode selections if they are now dead or banner entries.
-        if (this.isRunning()) {
-            const enabledNodes = this.allNodes().filter((n) => n.enabled);
-            const nextDefault = this.pickPreferredNode(enabledNodes, this.activeNodeId);
-            const nextOc = this.opencodeNodeId === 'DIRECT'
-                ? 'DIRECT'
-                : this.pickPreferredNode(enabledNodes, this.opencodeNodeId);
-            if ((nextDefault && nextDefault !== this.activeNodeId) || (nextOc && nextOc !== this.opencodeNodeId)) {
-                await this.syncAllGroupSelections().catch(() => undefined);
-            }
+        // Refresh Mihomo's XRATU-FASTEST url-test group so threads on the
+        // fastest preset pick the lowest-latency node immediately without
+        // touching sticky/default/opencode selections.
+        if (target === 'general' && !options?.nodeIds?.length && batch.length > 0 && this.isRunning()) {
+            const url = encodeURIComponent('https://cp.cloudflare.com/generate_204');
+            await this.controllerFetch(`/group/XRATU-FASTEST/delay?url=${url}&timeout=3000`, { method: 'GET' }, 3_500)
+                .catch(() => undefined);
         }
         this.emitStatus();
         return this.getStatus();

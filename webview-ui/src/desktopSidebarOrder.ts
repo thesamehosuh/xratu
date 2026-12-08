@@ -5,6 +5,10 @@ export interface SidebarOrderItem {
 
 export type SidebarDropTarget = { key: string; pos: 'before' | 'after' } | 'pin-top';
 
+export function compareSettledThreads(a: { settledAt?: number; updatedAt: number; id: string }, b: { settledAt?: number; updatedAt: number; id: string }): number {
+    return (b.settledAt ?? 0) - (a.settledAt ?? 0) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id);
+}
+
 /** Reordering the active shelf must not implicitly pin its first item. */
 export function reorderSidebarThreads(items: readonly SidebarOrderItem[], sourceKey: string, target: SidebarDropTarget) {
     const source = items.find(item => item.key === sourceKey);

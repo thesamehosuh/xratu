@@ -230,8 +230,8 @@ function ConversationWorkGroup({ group, renderRow, onOpenDiff, onBackgroundTermi
     );
     const allThinking = calls.length === 0 && group.rows.some(row => row.kind === 'thinking');
     const latestThought = thoughtSteps.at(-1);
-    const thoughtRunning = Boolean(streaming && isLatestGroup && latestThought && latestThought.endedAt === undefined);
-    const running = childRunning || Boolean(activeCall) || (allThinking && thoughtRunning);
+    const thoughtRunning = Boolean(streaming && isLatestGroup && latestThought && group.rows.at(-1)?.kind === 'thinking');
+    const running = childRunning || Boolean(activeCall) || thoughtRunning;
     const isLiveGroup = Boolean(running || (streaming && isLatestGroup));
     const visible = calls.filter(call => !toolRowFailed(call.call, call.result));
     const hasThinking = group.rows.some(row => row.kind === 'thinking');
@@ -296,26 +296,20 @@ function ConversationWorkGroup({ group, renderRow, onOpenDiff, onBackgroundTermi
     const foreground = activeCall && toolFamily(activeCall.call.tool) === 'terminal'
         ? activeCall.call : undefined;
     const handoffId = !open && foreground?.canBackground !== false ? foreground?.callId : undefined;
-    const Icon = childRunning ? Bot : currentCall ? toolIcon(currentCall.call.tool) : CircleDot;
-    const summaryText = childRunning ? t('txAgentRunning')
+    const Icon = thoughtRunning ? Brain : childRunning ? Bot : currentCall ? toolIcon(currentCall.call.tool) : CircleDot;
+    const summaryText = thoughtRunning ? (thoughtLine || t('thinkingActive'))
+        : childRunning ? t('txAgentRunning')
         : activeCall ? liveToolActivityLabel(activeCall.call)
+            : streaming && isLatestGroup ? t('thinkingActive')
             : summarizeToolActions(visible.map(row => row.call)).join(' · ') || t('toolGeneric');
     return <div className="conversation-work">
-        <details className={`step conversation-work-group${running ? ' running' : ''}${thoughtLine ? ' has-thought-preview' : ''}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+        <details className={`step conversation-work-group${running ? ' running' : ''}${thoughtRunning ? ' is-current-thinking' : ''}`} open={open} onToggle={event => setOpen(event.currentTarget.open)}>
             <summary>
-                {thoughtLine && (
-                    <span className="thought-live-row">
-                        <span className="thought-icon-slot" aria-hidden="true">
-                            <Brain size={13} className="step-icon" />
-                        </span>
-                        <span className="thought-live-text" dir="auto">{thoughtLine}</span>
-                    </span>
-                )}
                 <span className="sum-row">
                     <span className="thought-icon-slot" aria-hidden="true">
                         <Icon size={13} className="step-icon" />
                     </span>
-                    <span className={`conversation-work-summary${running ? ' live-shine' : ''}`} dir="auto" title={summaryText}>{summaryText}</span>
+                    <span className={`${thoughtRunning && !open ? 'thought-live-text' : 'conversation-work-summary'}${running ? ' live-shine' : ''}`} dir="auto" title={summaryText}>{summaryText}</span>
                     {running && <span className="step-status spinner" aria-hidden="true" />}
                     {handoffId && onBackgroundTerminal && <button
                         type="button" className="icon-btn-mini" title={t('bgRunInBackgroundTitle')} aria-label={t('bgRunInBackground')}
@@ -340,7 +334,9 @@ function ConversationWorkGroup({ group, renderRow, onOpenDiff, onBackgroundTermi
             {/* Lazy body: nested pills mount their context (diffs, outputs,
                 highlights) only once the group is expanded - mounting them
                 under a closed group froze long transcripts. */}
-            {open && <div className="step-group-body">{group.rows.map(renderRow)}</div>}
+            {open && <div className="step-group-body">{group.rows.map(row => thoughtRunning && row.kind === 'thinking' && row.step === latestThought
+                ? <ReasoningTraceBody key={row.key} steps={[row.step]} renderMarkdown={renderAssistantMarkdown} streaming />
+                : renderRow(row))}</div>}
         </details>
     </div>;
 }
@@ -2599,6 +2595,9 @@ function MessageItemImpl({ activityOnly = false, activityFilter = 'all', activit
     const revealed = !readOnly && role === 'assistant' ? revealedProse.current : undefined;
     const revealMarkdown = (key: string): MarkdownRevealState | undefined => {
         if (readOnly || role !== 'assistant' || (!animateReveal && status !== 'streaming' && !wasStreaming.current)) return;
+        // Completing a streamed turn moves prose out of its activity group.
+        // Render the final Markdown immediately instead of replaying its reveal.
+        if (status === 'done' && wasStreaming.current) return;
         let state = markdownReveals.current.get(key);
         if (!state) {
             state = { starts: [], elements: new WeakSet() };

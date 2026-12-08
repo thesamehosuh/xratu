@@ -19,6 +19,41 @@ import { resolveWorkingDiffScopes, workingFileKey } from '../src/DesktopSurfaceP
 import { estimateTerminalDimensions } from '../src/DesktopTerminalDrawer';
 import { withExpandedEscapeBridge } from '../src/components/DesktopHtmlRenderFrame';
 import { strings } from '../../desktop/shared/strings';
+import { ProviderIcon } from '../src/components/ProviderIcon';
+import { usageProviderIdentity } from '../../packages/engine/src/providerIdentity';
+import { ComposerProxyPill } from '../src/components/ComposerProxyPill';
+import { defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
+
+test('Native usage provider IDs and legacy hosts render bundled logos', () => {
+    for (const host of ['codex', 'opencode', 'claude', 'antigravity', 'cli://codex', 'cli://opencode', 'https://api.openai.com/v1']) {
+        const identity = usageProviderIdentity(host);
+        const html = renderToString(createElement(ProviderIcon, { id: identity.id, label: identity.label }));
+        assert.match(html, /provider-brand-logo/);
+        assert.doesNotMatch(html, /provider-brand-initials/);
+    }
+});
+
+test('Missing selected proxy nodes show a localized recovery label instead of internal IDs', () => {
+    const builtinConfig = normalizeBuiltinProxyConfig(defaultBuiltinProxyConfig);
+    const proxyStatus: BuiltInProxyStatus = {
+        coreState: 'running', coreVersion: null, corePath: null, coreError: null,
+        pendingReload: false, ports: { mux: null, browser: null, terminal: null },
+        mode: 'builtin', offline: false, systemProxyDetected: null,
+        activeNodeId: null, activeNodeName: null, opencodeNodeId: null, opencodeNodeName: null,
+        subsystemDefaults: builtinConfig.subsystemDefaults, builtinConfig,
+        subscriptions: [], nodes: [], hunt: null,
+    };
+    for (const language of ['en', 'fa'] as const) {
+        for (const isOpenCodeFree of [false, true]) {
+            const html = renderToString(createElement(ComposerProxyPill, {
+                language, proxyStatus, threadRoute: 'node:xr-n-internal-missing', projectId: 'project',
+                offline: false, isOpenCodeFree, onOpenNetworkSettings: () => undefined,
+            }));
+            assert.match(html, new RegExp(strings[language].proxyPinnedNodeUnavailable));
+            assert.doesNotMatch(html, /xr-n-internal-missing/);
+        }
+    }
+});
 
 test('QuestionCard renders multi-question CLI input batch in EN and FA', () => {
     const batch = {

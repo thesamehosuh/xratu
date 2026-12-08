@@ -53,6 +53,7 @@ test('liveThoughtLine extracts bold headings, latest live headings, and first se
         'Latest section',
     );
     assert.equal(liveThoughtLine('   '), '');
+    assert.equal(liveThoughtLine('**Old heading**\n' + 'Long explanation. '.repeat(1000) + '\n\n**Current work**\nNow checking tests.', { preferLatestHeading: true }), 'Current work');
     assert.equal(hasThoughtContent('   \n  '), false);
     assert.equal(hasThoughtContent('Checking'), true);
 });
@@ -172,8 +173,7 @@ test('streaming MessageItem renders live thought summaries standalone and above 
         transcriptPrefs: desktopPrefs,
         renderAssistantMarkdown: renderMd,
     }));
-    assert.match(mixedHtml, /class="thought-live-row"/);
-    assert.match(mixedHtml, /Scanning tests/);
+    assert.doesNotMatch(mixedHtml, /class="thought-live-row"|Scanning tests/);
     assert.match(mixedHtml, /Reading app\.ts/);
 
     const runningNpmLive: ChatMessage = {
@@ -193,11 +193,11 @@ test('streaming MessageItem renders live thought summaries standalone and above 
         transcriptPrefs: desktopPrefs,
         renderAssistantMarkdown: renderMd,
     }));
-    assert.match(npmHtml, /Initial validation suites pass cleanly with zero type or lint errors\./);
+    assert.doesNotMatch(npmHtml, /Initial validation suites pass cleanly/);
     assert.match(npmHtml, />Running npm</);
     assert.doesNotMatch(npmHtml, /1 read/);
 
-    // Once the command settles, the same group switches to the past-tense summary.
+    // Completing a tool is not a response boundary: keep showing current work.
     const settledNpm: ChatMessage = {
         ...runningNpmLive,
         steps: runningNpmLive.steps.map((s) => (s.id === 'c-2' ? { ...s, result: 'Exit code: 0' } : s)),
@@ -207,8 +207,26 @@ test('streaming MessageItem renders live thought summaries standalone and above 
         transcriptPrefs: desktopPrefs,
         renderAssistantMarkdown: renderMd,
     }));
-    assert.match(settledHtml, /1 read/);
-    assert.match(settledHtml, /Ran 1 command/);
+    assert.doesNotMatch(settledHtml, /1 read|Ran 1 command/);
+    assert.match(settledHtml, /Thinking/);
+    const responseHtml = renderToString(createElement(MessageItem, {
+        message: { ...settledNpm, steps: [...settledNpm.steps, { id: 'response', kind: 'text', text: 'Validation passed.\n\n' }] },
+        transcriptPrefs: desktopPrefs, renderAssistantMarkdown: renderMd,
+    }));
+    assert.match(responseHtml, /1 read/);
+    assert.match(responseHtml, /Ran 1 command/);
+
+    // A new thought after completed tools replaces the live label and expands
+    // directly to its complete trace, without another disclosure click.
+    const thinkingAgain = { ...settledNpm, steps: [...settledNpm.steps,
+        { id: 'latest-think', kind: 'thinking' as const, text: '**Reviewing results**\nFull latest reasoning marker.', startedAt: 4000 }] };
+    const latestHtml = renderToString(createElement(MessageItem, { message: thinkingAgain, transcriptPrefs: desktopPrefs, renderAssistantMarkdown: renderMd }));
+    assert.match(latestHtml, /is-current-thinking/);
+    assert.match(latestHtml, /Reviewing results/);
+    assert.doesNotMatch(latestHtml, /Ran 1 command|1 read/);
+    const expandedLatest = renderToString(createElement(MessageItem, { message: thinkingAgain,
+        transcriptPrefs: { expand: {}, options: { ...desktopPrefs.options, reasoning: 'expanded' } }, renderAssistantMarkdown: renderMd }));
+    assert.match(expandedLatest, /Full latest reasoning marker/);
 });
 
 test('commandProgramName and liveToolActivityLabel describe live actions in EN and FA', () => {

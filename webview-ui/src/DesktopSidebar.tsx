@@ -13,7 +13,7 @@ import { strings } from '../../desktop/shared/strings';
 import { useContextMenu, type ContextMenuEntry } from './DesktopContextMenu';
 import type { DesktopSettingsSection } from './DesktopSettingsModal';
 import { projectMonogram } from './desktopProjectIdentity';
-import { reorderSidebarThreads, type SidebarDropTarget } from './desktopSidebarOrder';
+import { compareSettledThreads, reorderSidebarThreads, type SidebarDropTarget } from './desktopSidebarOrder';
 import { formatDuration, formatFullTimestamp } from './datetime';
 import { getLocale, t } from './i18n';
 import { NavigationResize } from './components/NavigationResize';
@@ -471,7 +471,8 @@ export function DesktopSidebar({
     }, [customOrder, projects, threadsByProject]);
 
     const settledThreads = useMemo(
-        () => allThreads.filter((item) => Boolean(item.thread.settledAt) && !item.thread.archivedAt && (!projectFilterId || item.project.id === projectFilterId)),
+        () => allThreads.filter((item) => Boolean(item.thread.settledAt) && !item.thread.archivedAt && (!projectFilterId || item.project.id === projectFilterId))
+            .sort((a, b) => compareSettledThreads(a.thread, b.thread)),
         [allThreads, projectFilterId],
     );
 
@@ -1419,6 +1420,7 @@ export function DesktopSidebar({
                                     />
                                 )}
                                 {(() => {
+                                    if (settledView) return visibleThreads.map(renderThreadCard);
                                     const pinned = visibleThreads.filter((item) => Boolean(item.thread.pinnedAt));
                                     const unpinned = visibleThreads.filter((item) => !item.thread.pinnedAt);
                                     const showDragBounds = Boolean(dragSession) && !settledView;

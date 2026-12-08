@@ -1400,7 +1400,8 @@ export function DesktopSurfacePanel({
     const labels = strings[language];
     const { openMenu } = useContextMenu();
     const paneRef = useRef<HTMLElement>(null);
-    const dragRef = useRef<{ x: number; startWidth: number; sign: number } | null>(null);
+    const dragRef = useRef<{ x: number; startWidth: number; sign: number; live: number; max: number } | null>(null);
+    const resizeFrame = useRef<number | null>(null);
     const [preferredWidth, setPreferredWidth] = useState<number | null>(readSavedWidth);
     const [resizing, setResizing] = useState(false);
     const [diffLayout, setDiffLayout] = useState<DiffLayout>(defaultDiffLayout);
@@ -1413,6 +1414,7 @@ export function DesktopSurfacePanel({
         const surface = paneRef.current?.parentElement;
         if (!surface) return;
         const applyWidth = () => {
+            if (dragRef.current) return;
             if (!open || !wide) {
                 surface.style.removeProperty('--review-width');
                 return;
@@ -1439,6 +1441,25 @@ export function DesktopSurfacePanel({
             // Ignore storage errors.
         }
     }, []);
+
+    useEffect(() => () => {
+        if (resizeFrame.current !== null) window.cancelAnimationFrame(resizeFrame.current);
+    }, []);
+
+    const finishResize = (target?: HTMLDivElement, pointerId?: number) => {
+        const drag = dragRef.current;
+        if (!drag) return;
+        dragRef.current = null;
+        if (resizeFrame.current !== null) {
+            window.cancelAnimationFrame(resizeFrame.current);
+            resizeFrame.current = null;
+        }
+        paneRef.current?.parentElement?.style.setProperty('--review-width', `${drag.live}px`);
+        setPreferredWidth(drag.live);
+        saveWidth(drag.live);
+        setResizing(false);
+        if (target && pointerId !== undefined && target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    };
 
     const activeTab = pickerOpen ? null : (tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null);
     const { containerRef: surfaceTabsRef, indicatorRef: surfaceTabsPillRef } = useSlidingIndicator(
@@ -1729,27 +1750,29 @@ export function DesktopSurfacePanel({
                     if (event.button !== 0) return;
                     event.preventDefault();
                     const curWidth = paneRef.current?.getBoundingClientRect().width ?? DEFAULT_WIDTH;
-                    dragRef.current = { x: event.clientX, startWidth: curWidth, sign: getLocale() === 'fa' ? 1 : -1 };
+                    dragRef.current = {
+                        x: event.clientX, startWidth: curWidth, live: curWidth,
+                        sign: getLocale() === 'fa' ? 1 : -1,
+                        max: Math.max(MIN_WIDTH, (paneRef.current?.parentElement?.clientWidth ?? 1280) - 340),
+                    };
+                    if (expanded) onToggleExpand();
                     event.currentTarget.setPointerCapture(event.pointerId);
                     setResizing(true);
                 }}
                 onPointerMove={(event) => {
-                    if (!dragRef.current) return;
-                    const max = Math.max(MIN_WIDTH, (paneRef.current?.parentElement?.clientWidth ?? 1280) - 340);
-                    const next = Math.round(Math.max(MIN_WIDTH, Math.min(max, dragRef.current.startWidth + (event.clientX - dragRef.current.x) * dragRef.current.sign)));
-                    setPreferredWidth(next);
+                    const drag = dragRef.current;
+                    if (!drag) return;
+                    drag.live = Math.round(Math.max(MIN_WIDTH, Math.min(drag.max, drag.startWidth + (event.clientX - drag.x) * drag.sign)));
+                    if (resizeFrame.current === null) {
+                        resizeFrame.current = window.requestAnimationFrame(() => {
+                            resizeFrame.current = null;
+                            if (dragRef.current) paneRef.current?.parentElement?.style.setProperty('--review-width', `${dragRef.current.live}px`);
+                        });
+                    }
                 }}
-                onPointerUp={(event) => {
-                    if (!dragRef.current) return;
-                    dragRef.current = null;
-                    setResizing(false);
-                    saveWidth(preferredWidth);
-                    event.currentTarget.releasePointerCapture(event.pointerId);
-                }}
-                onLostPointerCapture={() => {
-                    dragRef.current = null;
-                    setResizing(false);
-                }}
+                onPointerUp={(event) => finishResize(event.currentTarget, event.pointerId)}
+                onPointerCancel={(event) => finishResize(event.currentTarget, event.pointerId)}
+                onLostPointerCapture={() => finishResize()}
                 onDoubleClick={() => {
                     setPreferredWidth(null);
                     saveWidth(null);

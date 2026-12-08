@@ -44,7 +44,9 @@ export function liveThoughtLine(
     options?: { preferLatestHeading?: boolean },
 ): string {
     if (!markdown) return '';
-    const bounded = sliceSurrogateSafe(markdown, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH);
+    const bounded = options?.preferLatestHeading
+        ? markdown.slice(-THOUGHT_PREVIEW_SOURCE_MAX_LENGTH).replace(/^[\uDC00-\uDFFF]/, '')
+        : sliceSurrogateSafe(markdown, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH);
     let heading: string | undefined;
     if (options?.preferLatestHeading) {
         const headingRe = /^[ \t]*(?:\*\*([^*\r\n]+)\*\*|#{1,6}[ \t]+([^\r\n]+))[ \t]*$/gm;

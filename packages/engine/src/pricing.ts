@@ -69,6 +69,12 @@ const PRICE_TABLE: ReadonlyArray<readonly [RegExp, ModelPrice]> = [
     [/claude-sonnet-4-5|claude-sonnet-4\b/, { input: 3, output: 15, cachedInput: 0.3, cachedInputWrite: 3 * CACHE_WRITE_PREMIUM }],
     [/claude-haiku-4-5/, { input: 1, output: 5, cachedInput: 0.1, cachedInputWrite: 1 * CACHE_WRITE_PREMIUM }],
     // OpenAI
+    // Standard API rates, verified against https://developers.openai.com/api/docs/pricing
+    // on 2026-12-09. Native subscription usage is an API-equivalent estimate.
+    [/gpt-6\.2-astra\b/, { input: 8, output: 40, cachedInput: 0.4, cachedInputWrite: 10 }],
+    [/gpt-6\.2-sol\b|gpt-6\.1-sol\b/, { input: 2, output: 10, cachedInput: 0.1, cachedInputWrite: 2.5 }],
+    [/gpt-6\.1-terra\b/, { input: 1, output: 5, cachedInput: 0.05, cachedInputWrite: 1.25 }],
+    [/gpt-6-luna\b/, { input: 0.1, output: 0.5, cachedInput: 0.01, cachedInputWrite: 0.125 }],
     [/gpt-6-astra/, { input: 10, output: 50, cachedInput: 1, cachedInputWrite: 10 * CACHE_WRITE_PREMIUM }],
     [/gpt-5\.6-sol/, { input: 4, output: 20, cachedInput: 0.4, cachedInputWrite: 4 * CACHE_WRITE_PREMIUM }],
     [/gpt-5\.6-terra/, { input: 2, output: 12, cachedInput: 0.2, cachedInputWrite: 2 * CACHE_WRITE_PREMIUM }],

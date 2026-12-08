@@ -294,8 +294,21 @@ interface ActiveThreadCallbacks {
     fileDiffsByItem: Map<string, DiffPreview>;
     settled: boolean;
     abortRequested?: boolean;
+    started?: boolean;
+    previousUsage?: CodexTokenTotals;
+    billingUsage: CodexTokenTotals;
     resolveDone?: (res: { exitCode: number | null; stderr: string; nativeSessionId?: string }) => void;
     rejectDone?: (err: Error) => void;
+}
+
+interface CodexTokenTotals {
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+}
+
+function codexTokenTotals(raw: Record<string, unknown>): CodexTokenTotals {
+    return { inputTokens: asNum(raw.inputTokens), outputTokens: asNum(raw.outputTokens), cachedTokens: asNum(raw.cachedInputTokens) };
 }
 
 interface LoadedThreadMeta {
@@ -311,6 +324,7 @@ export class CodexAppServerClient {
     private readonly pending = new Map<number, PendingRpc>();
     private readonly threads = new Map<string, ActiveThreadCallbacks>();
     private readonly loadedThreads = new Map<string, LoadedThreadMeta>();
+    private readonly threadUsage = new Map<string, CodexTokenTotals>();
     private stderr = '';
     private buffer = '';
     private userAgent = '';
@@ -399,6 +413,7 @@ export class CodexAppServerClient {
                 this.threads.delete(tid);
             }
             this.loadedThreads.clear();
+            this.threadUsage.clear();
             if (this.child === child) {
                 this.child = undefined;
                 this.readyPromise = undefined;
@@ -751,6 +766,22 @@ export class CodexAppServerClient {
         }
 
         const active = this.findThreadCallbacks(params);
+        // Resume replays persisted totals before a new turn starts. Retain the
+        // baseline even when no callbacks are attached; never bill that replay.
+        if (method === 'thread/tokenUsage/updated') {
+            const total = asRecord(asRecord(params.tokenUsage)?.total);
+            const threadId = asString(params.threadId);
+            const turnId = asString(params.turnId);
+            if (!active || !active.started) {
+                if (total && threadId) {
+                    const baseline = codexTokenTotals(total);
+                    this.threadUsage.set(threadId, baseline);
+                    if (active) active.previousUsage = baseline;
+                }
+                return;
+            }
+            if (turnId && active.turnId && turnId !== active.turnId) return;
+        }
         if (!active) return;
         const emit = active.callbacks.onEvent;
 
@@ -758,6 +789,7 @@ export class CodexAppServerClient {
             const turn = asRecord(params.turn);
             const turnId = asString(turn?.id) || asString(params.turnId);
             if (turnId) active.turnId = turnId;
+            active.started = true;
             emit({ type: 'turnStarted' });
             return;
         }
@@ -1017,9 +1049,21 @@ export class CodexAppServerClient {
                 }
             }
             if (total) {
-                const inputTokens = asNum(total.inputTokens);
-                const outputTokens = asNum(total.outputTokens);
-                const cachedTokens = asNum(total.cachedInputTokens);
+                const current = codexTokenTotals(total);
+                const previous = active.previousUsage;
+                // Older servers may omit the resume replay. The first request's
+                // `last` excludes earlier turns; later snapshots use total deltas.
+                const latest = last ? codexTokenTotals(last) : undefined;
+                for (const key of ['inputTokens', 'outputTokens', 'cachedTokens'] as const) {
+                    const delta = previous && current[key] >= previous[key]
+                        ? current[key] - previous[key]
+                        : (latest?.[key] ?? 0);
+                    active.billingUsage[key] += delta;
+                }
+                active.previousUsage = current;
+                const threadId = asString(params.threadId);
+                if (threadId) this.threadUsage.set(threadId, current);
+                const { inputTokens, outputTokens, cachedTokens } = active.billingUsage;
                 if (inputTokens > 0 || outputTokens > 0) {
                     emit({
                         type: 'usage',
@@ -1197,6 +1241,7 @@ export class CodexAppServerClient {
         if (!threadId) throw new Error('Codex app-server thread/start returned no thread id.');
         const model = extractModel(res);
         this.loadedThreads.set(threadId, { cwdIdentity, bridgeKey, model });
+        this.threadUsage.set(threadId, { inputTokens: 0, outputTokens: 0, cachedTokens: 0 });
         return { threadId, model };
     }
 
@@ -1308,6 +1353,8 @@ export class CodexAppServerClient {
             fileDiffsByItem: new Map(),
             settled: false,
             abortRequested: false,
+            previousUsage: this.threadUsage.get(nativeThreadId),
+            billingUsage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
         };
         const done = new Promise<{ exitCode: number | null; stderr: string; nativeSessionId?: string }>((resolve, reject) => {
             active.resolveDone = resolve;
@@ -1632,6 +1679,8 @@ export class CodexAppServerClient {
         const active: ActiveThreadCallbacks = {
             callbacks,
             mode: 'plan',
+            previousUsage: this.threadUsage.get(loaded.threadId),
+            billingUsage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
             promptSuggestions: true,
             sawAgentDelta: new Set(),
             sawReasoningDelta: new Set(),

@@ -73,7 +73,6 @@ export function NavigationResize() {
             onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 event.preventDefault();
-                event.currentTarget.focus();
                 drag.current = { x: event.clientX, width, live: width };
                 event.currentTarget.setPointerCapture(event.pointerId);
             }}

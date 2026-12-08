@@ -73,6 +73,30 @@ test('UsageLedger persists dual USD + IRT spend strictly separately with gateway
     }
 });
 
+test('Native Codex uses verified cached-token rates and keeps explicit zero provider costs', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-native-rates-'));
+    try {
+        // A catalog entry inferred from another provider must not price a native subscription.
+        const ledger = new UsageLedger(dir, () => ({ input: 99, output: 99 }));
+        await ledger.record({ model: 'gpt-6.1-terra', endpoint: 'cli://codex', inputTokens: 1_000_000, cachedTokens: 900_000, outputTokens: 10_000 });
+        await ledger.record({ model: 'gpt-6-luna', endpoint: 'cli://codex', inputTokens: 2_000_000, cachedTokens: 1_900_000, outputTokens: 10_000 });
+        await ledger.record({ model: 'gpt-4o', endpoint: 'cli://opencode', inputTokens: 1000, outputTokens: 100, costUsd: 0 });
+        const state = await ledger.getState();
+        const terra = state.rates.find(rate => rate.id === 'gpt-6.1-terra');
+        const luna = state.rates.find(rate => rate.id === 'gpt-6-luna');
+        assert.equal(terra?.inputRate, 1);
+        assert.equal(terra?.cachedRate, 0.05);
+        assert.equal(terra?.outputRate, 5);
+        assert.ok(Math.abs((terra?.USD ?? 0) - 0.195) < 1e-10);
+        assert.ok(Math.abs((luna?.USD ?? 0) - 0.034) < 1e-10);
+        assert.equal(state.providers.find(provider => provider.host === 'codex')?.label, 'Codex');
+        assert.equal(state.providers.find(provider => provider.host === 'opencode')?.label, 'OpenCode');
+        assert.equal(state.rates.find(rate => rate.id === 'gpt-4o')?.USD, 0);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test('PullRequestManager links, persists, watches, refreshes, and unlinks GitHub PRs cleanly', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-pr-test-'));
     const events: unknown[] = [];
