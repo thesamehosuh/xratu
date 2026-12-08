@@ -537,15 +537,22 @@ export class MihomoManager {
         }
     }
 
-    private async saveReputation(): Promise<void> {
-        try {
-            await mkdir(this.proxyDir, { recursive: true, mode: 0o700 });
-            const tmp = `${this.reputationFile}.${randomUUID()}.tmp`;
-            await writeFile(tmp, JSON.stringify({ version: 2, entries: this.reputation.export() }), { encoding: 'utf8', mode: 0o600 });
-            await rename(tmp, this.reputationFile);
-        } catch {
-            // Non-fatal persistence failure.
-        }
+    private reputationSaveQueue: Promise<void> = Promise.resolve();
+
+    private saveReputation(): Promise<void> {
+        const write = async () => {
+            try {
+                await mkdir(this.proxyDir, { recursive: true, mode: 0o700 });
+                const tmp = `${this.reputationFile}.${randomUUID()}.tmp`;
+                await writeFile(tmp, JSON.stringify({ version: 2, entries: this.reputation.export() }), { encoding: 'utf8', mode: 0o600 });
+                await rename(tmp, this.reputationFile);
+            } catch {
+                // Non-fatal persistence failure.
+            }
+        };
+        const next = this.reputationSaveQueue.then(write, write);
+        this.reputationSaveQueue = next;
+        return next;
     }
 
     // ── Node Enumeration & Helpers ────────────────────────────────────────────
@@ -1807,6 +1814,7 @@ export class MihomoManager {
         model?: string;
         useOpenCodeCli?: boolean;
         limit?: number;
+        passive?: boolean;
     }): Promise<BuiltInProxyStatus> {
         const wholePoolLatency = (!options?.target || options.target === 'general')
             && !options?.nodeIds?.length && options?.limit === undefined;
@@ -1823,9 +1831,11 @@ export class MihomoManager {
         model?: string;
         useOpenCodeCli?: boolean;
         limit?: number;
+        passive?: boolean;
     }): Promise<BuiltInProxyStatus> {
         await this.initialize();
         if (!this.isRunning()) {
+            if (options?.passive) return this.getStatus();
             await this.ensureCoreRunning();
         }
         if (!this.isRunning()) return this.getStatus();
@@ -1900,8 +1910,14 @@ export class MihomoManager {
         // touching sticky/default/opencode selections.
         if (target === 'general' && !options?.nodeIds?.length && batch.length > 0 && this.isRunning()) {
             const url = encodeURIComponent('https://cp.cloudflare.com/generate_204');
-            await this.controllerFetch(`/group/XRATU-FASTEST/delay?url=${url}&timeout=3000`, { method: 'GET' }, 3_500)
-                .catch(() => undefined);
+            try {
+                const res = await this.controllerFetch(`/group/XRATU-FASTEST/delay?url=${url}&timeout=3000`, { method: 'GET' }, 3_500);
+                if (!res.ok) {
+                    console.warn(`[mihomo] XRATU-FASTEST refresh returned HTTP ${res.status}`);
+                }
+            } catch (err) {
+                console.warn('[mihomo] XRATU-FASTEST refresh failed:', err instanceof Error ? err.message : String(err));
+            }
         }
         this.emitStatus();
         return this.getStatus();

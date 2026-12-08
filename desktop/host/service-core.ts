@@ -969,6 +969,7 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
                 model: command.model ?? fallbackModel,
                 useOpenCodeCli: command.useOpenCodeCli,
                 limit: command.limit,
+                passive: command.passive,
             }),
         };
     }

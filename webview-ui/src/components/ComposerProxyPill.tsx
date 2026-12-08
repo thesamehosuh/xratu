@@ -107,7 +107,7 @@ export function ComposerProxyPill({
     // latency measurement must never change this thread's saved route.
     useEffect(() => {
         if (!isBuiltIn || offline || proxyStatus?.offline) return;
-        void window.workspace.proxyTestNodes({ target: 'general' }).catch(() => undefined);
+        void window.workspace.proxyTestNodes({ target: 'general', passive: true }).catch(() => undefined);
     }, [isBuiltIn, offline, projectId, proxyStatus?.offline, sessionId]);
 
     const computePopLayout = useCallback(() => {

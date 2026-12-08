@@ -326,6 +326,7 @@ export const proxyTestNodesCmd = z.strictObject({
     model: z.string().trim().max(256).optional(),
     useOpenCodeCli: z.boolean().optional(),
     limit: z.number().int().min(1).max(100).optional(),
+    passive: z.boolean().optional(),
 });
 export type ProxyTestNodesInput = Omit<z.input<typeof proxyTestNodesCmd>, 'type'>;
 
