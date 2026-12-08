@@ -310,6 +310,63 @@ rl.on('line', async (line) => {
     }
 });
 
+test('Codex bills turn deltas across repeated snapshots, warm turns, and cold resume replay', async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'xratu-codex-billing-'));
+    const mockBin = await makeMockScript(tmp, 'mock-codex-billing', `
+const readline = require('node:readline');
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const totals = new Map([['resumed', { inputTokens: 10000, outputTokens: 1000, cachedInputTokens: 9000 }]]);
+let seq = 0;
+readline.createInterface({ input: process.stdin }).on('line', line => {
+    const { id, method, params } = JSON.parse(line);
+    if (method === 'initialize') send({ id, result: {} });
+    else if (method === 'thread/start') {
+        totals.set('fresh', { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 });
+        send({ id, result: { thread: { id: 'fresh' } } });
+    } else if (method === 'thread/resume') {
+        send({ id, result: { thread: { id: params.threadId } } });
+        send({ method: 'thread/tokenUsage/updated', params: { threadId: params.threadId, turnId: 'old', tokenUsage: { total: totals.get(params.threadId) } } });
+    } else if (method === 'turn/start') {
+        const turnId = 'turn-' + ++seq;
+        send({ id, result: { turn: { id: turnId } } });
+        send({ method: 'turn/started', params: { threadId: params.threadId, turn: { id: turnId } } });
+        for (const input of [1000, 2000]) {
+            const last = { inputTokens: input, outputTokens: input / 10, cachedInputTokens: input * 0.8 };
+            const total = totals.get(params.threadId);
+            for (const key of Object.keys(last)) total[key] += last[key];
+            const snapshot = { method: 'thread/tokenUsage/updated', params: { threadId: params.threadId, turnId, tokenUsage: { total, last, modelContextWindow: 272000 } } };
+            send(snapshot);
+            send(snapshot);
+        }
+        send({ method: 'turn/completed', params: { threadId: params.threadId, turn: { id: turnId, status: 'completed' } } });
+    } else if (id !== undefined) send({ id, result: {} });
+});
+`);
+    const client = new CodexAppServerClient(mockBin);
+    try {
+        for (const nativeSessionId of [undefined, 'fresh', 'resumed']) {
+            const events: CliParsedEvent[] = [];
+            const handle = await client.startTurn({
+                prompt: 'Check billing', cwd: tmp, mode: 'auto', model: 'gpt-6-luna',
+                nativeSessionId, promptSuggestions: false, signal: new AbortController().signal,
+            }, {
+                onEvent: event => events.push(event),
+                onApprovalRequest: async () => ({ approved: false }),
+                onQuestionRequest: async () => ({ answers: {} }),
+            });
+            await handle.done;
+            const billing = events.filter((event): event is Extract<CliParsedEvent, { type: 'usage' }> => event.type === 'usage' && event.scope === 'billing');
+            assert.deepEqual(billing.map(event => [event.inputTokens, event.outputTokens, event.cachedTokens]), [
+                [1000, 100, 800], [1000, 100, 800], [3000, 300, 2400], [3000, 300, 2400],
+            ], `Only this turn is billed (${nativeSessionId ?? 'new'})`);
+            assert.ok(events.some(event => event.type === 'usage' && event.scope === 'context' && event.inputTokens === 2000));
+        }
+    } finally {
+        await client.dispose();
+        await rm(tmp, { recursive: true, force: true });
+    }
+});
+
 test('ClaudePersistentSession handles control handshake, AskUserQuestion, ExitPlanMode, live fastMode/steer, prompt_suggestion, and probe', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'xratu-claude-ctl-'));
     try {

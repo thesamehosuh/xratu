@@ -56,7 +56,7 @@
     line-height: 20px;
     font-size: var(--xratu-fs-sm);
 }
-.completed-steps > summary > .thought-icon-slot:first-child { color: var(--surface-accent); }
+.completed-steps > summary > .thought-icon-slot:first-child { color: var(--vscode-descriptionForeground); }
 .completed-steps > summary > svg { flex: none; }
 .completed-steps > summary .conversation-work-summary { flex: 1; }
 .completed-steps-time { flex: none; white-space: nowrap; font-size: var(--xratu-fs-xs); line-height: 20px; color: var(--vscode-descriptionForeground); }
@@ -78,6 +78,10 @@
     overflow-y: auto;
     scrollbar-width: thin;
 }
+.compact-step-list > * { flex-shrink: 0; }
+/* Expanded reasoning owns its scroll window; don't squeeze the disclosure
+   inside a second bounded flex scroller and paint prose over following rows. */
+.compact-step-list:has(.compact-step-think[open]) { max-height: none; overflow: visible; }
 .compact-step { min-height: 24px; font-size: var(--xratu-fs-sm); }
 .compact-step > code { font-size: var(--xratu-fs-xs); }
 .compact-step-rich { min-width: 0; }
@@ -96,7 +100,7 @@
 }
 .compact-step-expandable > summary::-webkit-details-marker { display: none; }
 .compact-step-expandable > summary > .compact-tool-icon { flex-shrink: 0; color: var(--vscode-descriptionForeground); }
-.compact-step-expandable > summary:hover > .compact-tool-icon { color: var(--surface-accent); }
+.compact-step-expandable > summary:hover > .compact-tool-icon { color: var(--vscode-descriptionForeground); }
 .compact-step-expandable > summary > code {
     flex: 1;
     min-width: 0;
@@ -124,7 +128,11 @@
 }
 
 .conversation-work-group .step > summary .step-icon { color:var(--vscode-descriptionForeground); }
-.conversation-work-group .step > summary:hover .step-icon { color:var(--surface-accent); }
+.conversation-work-group .step > summary:hover .step-icon { color:var(--vscode-descriptionForeground); }
+.conversation-work-group:not(.is-thought-only):not(.is-current-thinking) > summary .step-icon { color:var(--vscode-descriptionForeground); }
+.compact-step-rich .step:not(.fail):not(.group-fail) > summary .step-icon { color:var(--vscode-descriptionForeground); }
+.conversation-work-group.is-current-thinking > summary .step-icon,
+.step.step-think > summary .step-icon { color:var(--surface-accent); }
 
 .approval-boundary-note { margin-block:8px; color:var(--vscode-descriptionForeground); font-size:var(--xratu-fs-md); line-height:1.6; }
 
@@ -233,7 +241,7 @@
 
 .completed-steps.is-thought-only > summary > .thought-icon-slot:first-child,
 .completed-steps.is-thought-only > summary > svg:first-child {
-    color: var(--vscode-descriptionForeground);
+    color: var(--surface-accent);
 }
 .completed-steps.is-thought-only > summary:hover > .thought-icon-slot:first-child,
 .completed-steps.is-thought-only > summary:hover > svg:first-child {
@@ -241,8 +249,7 @@
 }
 /* T3 Code WorkLogDetails style: frameless indented reasoning prose aligned directly
    under the label column - no vertical stripe, box border, or tinted card. */
-.completed-steps > .compact-think-trace,
-.conversation-work-group.is-thought-only > .compact-think-trace {
+.compact-think-trace {
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -250,7 +257,7 @@
     margin-inline-end: 0;
     margin-block: 2px 6px;
     padding: 4px 2px;
-    max-height: 24rem;
+    max-height: min(36rem, 65dvh);
     overflow-y: auto;
     scrollbar-width: thin;
     border: 0;
@@ -284,7 +291,7 @@
 }
 .compact-step-think > summary .compact-think-icon {
     flex-shrink: 0;
-    color: var(--vscode-descriptionForeground);
+    color: var(--surface-accent);
 }
 .compact-step-think > summary:hover .compact-think-icon {
     color: var(--surface-accent);
@@ -314,7 +321,7 @@
     margin-inline-end: 0;
     margin-block: 2px 6px;
     padding: 4px 2px;
-    max-height: 24rem;
+    max-height: min(36rem, 65dvh);
     overflow-y: auto;
     scrollbar-width: thin;
     border: 0;
@@ -444,7 +451,7 @@
     margin-inline-end: 0;
     margin-block: 2px 6px;
     padding: 4px 2px;
-    max-height: 24rem;
+    max-height: min(36rem, 65dvh);
     overflow-y: auto;
     scrollbar-width: thin;
     user-select: text;

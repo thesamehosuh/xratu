@@ -996,10 +996,22 @@ test('push-streamed conversation reads files, reconnects, stops and restores int
             await page.reload();
             await working.waitFor();
         }
+        const liveBubble = await thread.locator('.msg.assistant').last().elementHandle();
+        await page.evaluate(() => {
+            const animate = Element.prototype.animate;
+            window.completedProseReplays = [];
+            Element.prototype.animate = function (...args) {
+                if (this.matches('.msg.assistant .msg-content > p')) window.completedProseReplays.push(this.textContent);
+                return animate.apply(this, args);
+            };
+        });
         provider.finishRead();
         const log = thread.getByRole('log');
         await log.getByText('Saved in the project.', { exact: true }).waitFor();
         await working.waitFor({ state: 'detached' });
+        assert.equal(await liveBubble.evaluate(element => element.isConnected), true, 'Completing a turn preserves its assistant bubble');
+        assert.deepEqual(await page.evaluate(() => window.completedProseReplays), [], 'Completion does not replay the streamed paragraphs');
+        await liveBubble.dispose();
         if (await log.locator('.completed-steps summary').count() > 0) {
             await log.locator('.completed-steps summary').click();
         }
@@ -1015,6 +1027,45 @@ test('push-streamed conversation reads files, reconnects, stops and restores int
         await surfacePanel.getByRole('button', { name: /sample\.txt/ }).click();
         await surfacePanel.getByRole('tab', { name: 'sample.txt', exact: true }).waitFor();
         await surfacePanel.getByText('Saved in the project.', { exact: false }).waitFor();
+        // A drag updates layout at frame cadence and commits React/persistence
+        // once at release, without rebuilding ResizeObservers per pointer move.
+        await page.evaluate(() => {
+            const target = document.querySelector('aside.desktop-surface-panel').parentElement;
+            const observe = ResizeObserver.prototype.observe;
+            window.paneObserverRegistrations = 0;
+            ResizeObserver.prototype.observe = function (element, ...args) {
+                if (element === target) window.paneObserverRegistrations++;
+                return observe.call(this, element, ...args);
+            };
+        });
+        const resizeHandle = await surfacePanel.locator('.review-resize').boundingBox();
+        const beforeResize = await surfacePanel.boundingBox();
+        const surfaceBox = await surfacePanel.evaluate((el) => ({
+            width: el.parentElement?.clientWidth ?? 1280,
+        }));
+        const maxPanelWidth = Math.max(300, surfaceBox.width - 340);
+        // On 1024px Windows/macOS CI displays the panel opens near max width, so
+        // drag inward (+100) when widening by 100px would hit the max clamp.
+        const dragDelta = maxPanelWidth - beforeResize.width >= 105 ? -100 : 100;
+        const availableTravel = dragDelta < 0
+            ? maxPanelWidth - beforeResize.width
+            : beforeResize.width - 300;
+        const expectedMove = Math.min(90, Math.max(40, Math.floor(availableTravel) - 10));
+        await page.mouse.move(resizeHandle.x + resizeHandle.width / 2, resizeHandle.y + 160);
+        await page.mouse.down();
+        await page.mouse.move(resizeHandle.x + dragDelta, resizeHandle.y + 160, { steps: 24 });
+        await page.mouse.up();
+        const afterResize = await surfacePanel.boundingBox();
+        const actualMove = dragDelta < 0
+            ? afterResize.width - beforeResize.width
+            : beforeResize.width - afterResize.width;
+        assert.ok(
+            actualMove >= expectedMove,
+            `Expected panel width to move by >=${expectedMove}px (before=${beforeResize.width}, after=${afterResize.width}, delta=${dragDelta})`,
+        );
+        assert.ok(await page.evaluate(() => window.paneObserverRegistrations <= 2), 'Pane observers stay mounted throughout the drag');
+        const savedWidth = await page.evaluate(() => Number(localStorage.getItem('xratu-desktop:surface-panel-width')));
+        assert.ok(Math.abs(savedWidth - afterResize.width) <= 1, 'The release width is persisted exactly');
         await surfacePanel.getByRole('button', { name: 'Hide right panel', exact: true }).click();
         await surfacePanel.waitFor({ state: 'detached' });
 
@@ -4094,6 +4145,7 @@ test('composer remembers each model and new-thread defaults, and OpenCode activi
             function emit(type, part) {
                 console.log(JSON.stringify({ type, sessionID: 'native-fixture', part }));
             }
+            emit('reasoning', { text: '**Inspecting the fixture**\\n' + 'Expanded thinking keeps the complete explanation. '.repeat(60) });
             emit('tool_use', { callID: 'read', tool: 'read', state: {
                 status: 'completed', input: { path: 'sample.ts' }, output: 'sample source'
             } });
@@ -4164,6 +4216,29 @@ test('composer remembers each model and new-thread defaults, and OpenCode activi
             await summary.click();
             const activity = page.locator('.compact-step-list').last();
             await activity.waitFor();
+            const thinking = activity.locator('.compact-step-think');
+            await thinking.locator('summary').click();
+            await thinking.getByText('Expanded thinking keeps the complete explanation.', { exact: false }).waitFor();
+            const thinkingBody = await thinking.locator('.compact-think-body').boundingBox();
+            const nextTool = await activity.locator('.compact-step-rich').first().boundingBox();
+            assert.ok(thinkingBody.y + thinkingBody.height <= nextTool.y, 'Expanded reasoning never overlaps the tool rows below it');
+            const tones = await activity.evaluate(element => {
+                const resolve = token => {
+                    const swatch = document.createElement('span');
+                    swatch.style.color = `var(${token})`;
+                    element.append(swatch);
+                    const color = getComputedStyle(swatch).color;
+                    swatch.remove();
+                    return color;
+                };
+                return {
+                    thinking: getComputedStyle(element.querySelector('.compact-think-icon')).color,
+                    tool: getComputedStyle(element.querySelector('.compact-step-rich .step:not(.fail) .step-icon')).color,
+                    accent: resolve('--surface-accent'), muted: resolve('--vscode-descriptionForeground'),
+                };
+            });
+            assert.equal(tones.thinking, tones.accent, 'Thinking icons use the accent color');
+            assert.equal(tones.tool, tones.muted, 'Tool icons stay gray');
             for (const width of [430, 1280]) {
                 await page.setViewportSize({ width, height: 740 });
                 const rail = await activity.evaluate(element => {
@@ -4201,6 +4276,33 @@ test('composer remembers each model and new-thread defaults, and OpenCode activi
         await waitForModel(/Big Pickle/i);
         await page.locator('.desktop-thread-row', { hasNotText: 'Fixture audit' }).locator('.xratu-thread-card-btn').first().click();
         await waitForModel(/GPT-5 Nano/i);
+
+        // A pinned thread can be settled, but the settled shelf is chronological
+        // and must not re-partition the already sorted list into pin sections.
+        await page.evaluate(async () => {
+            const state = await window.workspace.read();
+            const project = state.snapshot.projects.find(project => project.name === 'Fixture project');
+            for (const [title, pinned] of [['Older pinned settlement', true], ['Newest settlement', false]]) {
+                const created = await window.workspace.newThread(project.id);
+                if (created.status !== 'ok') throw new Error('Expected fixture thread');
+                const sessionId = created.snapshot.projects.find(item => item.id === project.id).sessionId;
+                await window.workspace.renameThread(project.id, sessionId, title);
+                if (pinned) await window.workspace.organizeThread({ projectId: project.id, sessionId, action: 'pin' });
+                await window.workspace.organizeThread({ projectId: project.id, sessionId, action: 'settle' });
+            }
+        });
+        for (const locale of ['en', 'fa']) {
+            await page.evaluate(locale => window.workspace.setLocale(locale), locale);
+            await page.reload();
+            await page.locator('.xratu-sidebar-settled-bar').click();
+            await page.waitForFunction(() => document.querySelectorAll('.xratu-settled-card-row').length === 2);
+            assert.deepEqual((await page.locator('.xratu-settled-card-row .xratu-thread-card-title').allTextContents()).map(title => title.trim()),
+                ['Newest settlement', 'Older pinned settlement']);
+            const navigationResize = page.locator('.navigation-resize');
+            await navigationResize.hover();
+            assert.equal(await navigationResize.evaluate(element => getComputedStyle(element, '::before').backgroundColor), 'rgba(0, 0, 0, 0)', 'Hovering the left resize handle has no accent highlight');
+            if (screenshotDirectory) await page.screenshot({ path: path.join(screenshotDirectory, `settled-date-${locale}-1280.png`) });
+        }
     } finally {
         await app?.close().catch(() => undefined);
         await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });

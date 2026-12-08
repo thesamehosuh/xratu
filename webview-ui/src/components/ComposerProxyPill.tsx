@@ -103,6 +103,13 @@ export function ComposerProxyPill({
     const showNodes = isBuiltIn && enabledNodes.length > 0;
     const autoRotateOn = Boolean(proxyStatus?.builtinConfig.opencodeSmartRotation);
 
+    // Probe once per thread opening. Status arrives over service events; a
+    // latency measurement must never change this thread's saved route.
+    useEffect(() => {
+        if (!isBuiltIn || offline || proxyStatus?.offline) return;
+        void window.workspace.proxyTestNodes({ target: 'general', passive: true }).catch(() => undefined);
+    }, [isBuiltIn, offline, projectId, proxyStatus?.offline, sessionId]);
+
     const computePopLayout = useCallback(() => {
         const rect = wrapRef.current?.getBoundingClientRect();
         const vw = window.innerWidth;
@@ -300,9 +307,9 @@ export function ComposerProxyPill({
             if (effectiveRoute.startsWith('node:')) {
                 const pinned = enabledNodes.find((n) => n.id === effectiveRoute.slice(5));
                 return {
-                    text: pinned?.name ?? effectiveRoute.slice(5),
+                    text: pinned?.name ?? labels.proxyPinnedNodeUnavailable,
                     sub: formatLatency(pinned?.latencyMs ?? null),
-                    tone: 'pinned' as const,
+                    tone: pinned ? 'pinned' as const : 'warn' as const,
                     icon: 'globe' as const,
                 };
             }
@@ -332,9 +339,9 @@ export function ComposerProxyPill({
             if (effectiveRoute.startsWith('node:')) {
                 const node = enabledNodes.find((n) => n.id === effectiveRoute.slice(5));
                 return {
-                    text: node?.name ?? effectiveRoute.slice(5),
+                    text: node?.name ?? labels.proxyPinnedNodeUnavailable,
                     sub: formatLatency(node?.latencyMs ?? null),
-                    tone: isClaudeCli ? 'warn' as const : 'pinned' as const,
+                    tone: isClaudeCli || !node ? 'warn' as const : 'pinned' as const,
                     icon: isClaudeCli ? 'warn' as const : 'globe' as const,
                 };
             }
@@ -379,7 +386,7 @@ export function ComposerProxyPill({
         isExhausted, isHunting, isOpenCodeFree, isSwitched, labels.networkOfflineTitle, labels.proxyEngineError,
         labels.proxyEngineMissing, labels.proxyEngineStarting, labels.proxyEngineStopped,
         labels.proxyHuntExhaustedLabel, labels.proxyHuntStatusLabel, labels.proxyHuntSwitchedLabel,
-        labels.proxyPillLabelAdd, labels.proxyPillLabelDefault, labels.proxyRouteAuto,
+        labels.proxyPillLabelAdd, labels.proxyPillLabelDefault, labels.proxyPinnedNodeUnavailable, labels.proxyRouteAuto,
         labels.proxyRouteDirect, labels.proxyRouteExternalLabel, labels.proxyRouteFastest,
         labels.proxyRouteOpenCodeSmart, mode, offline, proxyStatus,
     ]);
@@ -421,7 +428,6 @@ export function ComposerProxyPill({
             await window.workspace.proxyTestNodes({
                 target,
                 ...(target === 'opencode' ? { model: activeModel, useOpenCodeCli } : {}),
-                limit: 16,
             });
         } finally {
             setBusy(false);

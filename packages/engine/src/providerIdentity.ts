@@ -106,6 +106,19 @@ export function providerLabelForUrl(baseUrl: string): string {
     return PROVIDER_LABELS[providerIdForUrl(baseUrl)] ?? 'Custom';
 }
 
+const NATIVE_USAGE_PROVIDERS = new Map([
+    ['codex', 'Codex'], ['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['antigravity', 'Antigravity'],
+]);
+
+/** Native engines are stored as cli://engine (or just engine in older ledgers). */
+export function usageProviderIdentity(endpointOrHost: string): { id: string; label: string } {
+    const native = endpointOrHost.trim().toLowerCase().replace(/^cli:\/\//, '');
+    const label = NATIVE_USAGE_PROVIDERS.get(native);
+    if (label) return { id: native, label };
+    const id = providerIdForUrl(endpointOrHost);
+    return { id, label: id === 'custom' ? endpointOrHost : PROVIDER_LABELS[id] ?? endpointOrHost };
+}
+
 /** The ChatGPT subscription backend (Codex), reached with an OAuth token
  *  rather than an API key. Two request-shape rules key off this: the base URL
  *  must be recognized as canonical (never a user-typed host), and the

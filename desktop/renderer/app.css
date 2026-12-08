@@ -12186,6 +12186,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  margin-block-start: auto;
   padding-block-start: 4px;
   border-block-start: 1px solid color-mix(in srgb, var(--vscode-widget-border) 75%, transparent);
 }

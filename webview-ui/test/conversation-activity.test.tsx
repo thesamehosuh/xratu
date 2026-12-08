@@ -59,7 +59,7 @@ const tasks = (id: string, status: string, extra: Partial<Step> = {}) => call(id
 });
 const taskSteps = [tasks('first-plan', 'pending'), call('between', 'read_file'), tasks('second-plan', 'completed'),
     tasks('rejected-plan', 'pending', { isError: true }), tasks('unconfirmed-plan', 'pending', { result: undefined })];
-const updatedTasks = render({}, { ...message, steps: taskSteps });
+const updatedTasks = render({}, { ...message, steps: [...taskSteps, text('task-response')] });
 assert.equal((updatedTasks.match(/class="task-list-inline"/g) ?? []).length, 1);
 assert.match(updatedTasks.replaceAll('<!-- -->', ''), /1\/1/);
 assert.ok(updatedTasks.indexOf('Update checkout') < updatedTasks.indexOf('1 read'));
@@ -91,7 +91,7 @@ assert.doesNotMatch(compactWork, /Run terminal command/);
 assert.equal((compactWork.match(/class="task-list-inline"/g) ?? []).length, 1);
 const failed = call('failed-command', 'run_terminal_command', { result: 'STDOUT:\nfailed\nExit code: 1' });
 const commandSteps = [call('lint', 'run_terminal_command'), call('build', 'run_terminal_command')];
-const commandMessage = { ...message, steps: commandSteps };
+const commandMessage = { ...message, steps: [...commandSteps, text('command-response')] };
 const commands = render({}, commandMessage);
 assert.equal(groups(commands), 1, 'balanced groups consecutive successful commands');
 assert.doesNotMatch(commands, /Commands ran/);
@@ -101,26 +101,26 @@ assert.match(render({ transcriptPrefs: { expand: {}, options: { commands: 'expan
 assert.equal(groups(render({ transcriptPrefs: { expand: {}, options: { detail: 'detailed' } } }, commandMessage)), 0, 'detailed keeps individual commands');
 assert.equal(groups(render({}, { ...message, steps: [...commandSteps, failed, call('after-failure', 'run_terminal_command')] })), 1, 'failures share command groups');
 assert.equal(groups(render({}, { ...message, steps: [commandSteps[0], text('command-boundary'), commandSteps[1]] })), 2, 'prose splits command groups');
-const bridged = render({}, { ...message, steps: [call('dl', 'xratu:download_file'), call('route', 'mcp__xratu__proxy_find_working_node')] });
+const bridged = render({}, { ...message, steps: [call('dl', 'xratu:download_file'), call('route', 'mcp__xratu__proxy_find_working_node'), text('bridge-response')] });
 assert.match(bridged, /Start download/);
 assert.doesNotMatch(bridged, /download_file|proxy_find_working_node/);
 const managed = new Map([['dl', createElement('button', null, 'Artifact downloading')]]);
 for (const status of ['streaming', 'done'] as const) {
     const html = render({ managedWork: managed }, {
-        ...message, status, waitingForWork: true, steps: [call('dl', 'download_file'), ...commandSteps],
+        ...message, status, waitingForWork: true, steps: [call('dl', 'download_file'), ...commandSteps, text('managed-response')],
     });
     assert.match(html, /Ran 2 commands/);
     assert.match(html, /Artifact downloading/);
     assert.doesNotMatch(html, /Start download/);
     assert.equal(html.includes('Waiting for background work'), status === 'streaming');
 }
-const mixed = render({}, { ...message, steps: [commandSteps[0], call('status', 'git_status'), call('read', 'read_file'), call('edit', 'apply_patch')] });
+const mixed = render({}, { ...message, steps: [commandSteps[0], call('status', 'git_status'), call('read', 'read_file'), call('edit', 'apply_patch'), text('mixed-response')] });
 assert.equal(groups(mixed), 1, 'balanced folds adjacent work across tool families');
 assert.doesNotMatch(mixed, />Activity<|>Working</);
 for (const label of ['1 command', 'Git status', '1 read', '1 edit']) assert.ok(mixed.includes(label), label);
 assert.doesNotMatch(mixed, /edit\.ts/);
 assert.equal(groups(render({}, { ...message, steps: [call('status', 'git_status'), call('diff', 'git_diff')] })), 1, 'git calls group together');
-const mixedEditsExpanded = render({ transcriptPrefs: { expand: { edit: true } } }, { ...message, steps: [commandSteps[0], call('edit', 'apply_patch')] });
+const mixedEditsExpanded = render({ transcriptPrefs: { expand: { edit: true } } }, { ...message, steps: [commandSteps[0], call('edit', 'apply_patch'), text('mixed-response')] });
 assert.match(mixedEditsExpanded, /conversation-work-group" open=""/, 'mixed groups honor contained edit expansion');
 for (const liveSteps of [[], [thought], [steps.at(-1)!], commandSteps, [call('plan', TASK_LIST_TOOL, { result: undefined })], [text('streamed prose')]]) {
     const live = render({}, { ...message, steps: liveSteps });
@@ -147,7 +147,7 @@ assert.doesNotMatch(exceptional, /class="step fail"/, 'closed groups omit indivi
 assert.doesNotMatch(exceptional, /1 failed/);
 
 const allFamilies = ['read_file', 'web_search', 'fetch_url', 'mcp__docs__lookup', 'get_diagnostics', 'process', 'start_download', 'inspect_archive', 'custom_tool'];
-const mixedFamilies = render({}, { ...message, steps: allFamilies.map((tool, i) => call(`family-${i}`, tool)) });
+const mixedFamilies = render({}, { ...message, steps: [...allFamilies.map((tool, i) => call(`family-${i}`, tool)), text('family-response')] });
 assert.equal(groups(mixedFamilies), 1, 'web, MCP, process, download and unknown calls share adjacent work grouping');
 assert.match(mixedFamilies, /1 read/);
 assert.match(mixedFamilies, /Web search/);
@@ -175,9 +175,9 @@ assert.match(orphanTrace, /class="step fail"/);
 assert.doesNotMatch(render({}, { ...message, steps: [orphan] }), /1 failed|retained orphan output/);
 const closedFailures = render({ transcriptPrefs: { expand: {}, options: { commands: 'collapsed' } } }, { ...message, steps: [failed] });
 assert.doesNotMatch(closedFailures, /1 failed|failed-command/);
-assert.match(closedFailures, /Tool call/);
+assert.match(closedFailures, /Thinking/);
 const nativeShell = call('native-shell', 'shell', { text: '{"command":"git status --short"}' });
-const shellTrace = { ...message, steps: [nativeShell, failed] };
+const shellTrace = { ...message, steps: [nativeShell, failed, text('shell-response')] };
 assert.doesNotMatch(render({}, shellTrace), /git status --short/);
 assert.match(render({}, shellTrace), /1 command/);
 assert.doesNotMatch(render({}, shellTrace), /failed-command|2 commands/);

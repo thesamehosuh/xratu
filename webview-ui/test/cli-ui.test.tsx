@@ -19,6 +19,57 @@ import { resolveWorkingDiffScopes, workingFileKey } from '../src/DesktopSurfaceP
 import { estimateTerminalDimensions } from '../src/DesktopTerminalDrawer';
 import { withExpandedEscapeBridge } from '../src/components/DesktopHtmlRenderFrame';
 import { strings } from '../../desktop/shared/strings';
+import { ProviderIcon } from '../src/components/ProviderIcon';
+import { usageProviderIdentity } from '../../packages/engine/src/providerIdentity';
+import { ComposerProxyPill } from '../src/components/ComposerProxyPill';
+import { defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
+
+test('Native usage provider IDs and legacy hosts render bundled logos', () => {
+    const cases: Array<[string, string, string]> = [
+        ['codex', 'codex', 'Codex'],
+        ['opencode', 'opencode', 'OpenCode'],
+        ['claude', 'claude', 'Claude Code'],
+        ['antigravity', 'antigravity', 'Antigravity'],
+        ['cli://codex', 'codex', 'Codex'],
+        ['cli://opencode', 'opencode', 'OpenCode'],
+        ['https://api.openai.com/v1', 'openai', 'OpenAI'],
+    ];
+    const renderedById = new Map<string, string>();
+    for (const [host, expectedId, expectedLabel] of cases) {
+        const identity = usageProviderIdentity(host);
+        assert.equal(identity.id, expectedId, `Expected provider id for ${host}`);
+        assert.equal(identity.label, expectedLabel, `Expected provider label for ${host}`);
+        const html = renderToString(createElement(ProviderIcon, { id: identity.id, label: identity.label }));
+        assert.match(html, /provider-brand-logo/);
+        assert.doesNotMatch(html, /provider-brand-initials/);
+        const prev = renderedById.get(expectedId);
+        if (prev) assert.equal(html, prev);
+        else renderedById.set(expectedId, html);
+    }
+    assert.equal(new Set(renderedById.values()).size, renderedById.size, 'Distinct providers must render distinct icon assets');
+});
+
+test('Missing selected proxy nodes show a localized recovery label instead of internal IDs', () => {
+    const builtinConfig = normalizeBuiltinProxyConfig(defaultBuiltinProxyConfig);
+    const proxyStatus: BuiltInProxyStatus = {
+        coreState: 'running', coreVersion: null, corePath: null, coreError: null,
+        pendingReload: false, ports: { mux: null, browser: null, terminal: null },
+        mode: 'builtin', offline: false, systemProxyDetected: null,
+        activeNodeId: null, activeNodeName: null, opencodeNodeId: null, opencodeNodeName: null,
+        subsystemDefaults: builtinConfig.subsystemDefaults, builtinConfig,
+        subscriptions: [], nodes: [], hunt: null,
+    };
+    for (const language of ['en', 'fa'] as const) {
+        for (const isOpenCodeFree of [false, true]) {
+            const html = renderToString(createElement(ComposerProxyPill, {
+                language, proxyStatus, threadRoute: 'node:xr-n-internal-missing', projectId: 'project',
+                offline: false, isOpenCodeFree, onOpenNetworkSettings: () => undefined,
+            }));
+            assert.match(html, new RegExp(strings[language].proxyPinnedNodeUnavailable));
+            assert.doesNotMatch(html, /xr-n-internal-missing/);
+        }
+    }
+});
 
 test('QuestionCard renders multi-question CLI input batch in EN and FA', () => {
     const batch = {

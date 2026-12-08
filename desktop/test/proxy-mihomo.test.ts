@@ -66,8 +66,9 @@ function parseBasicProxyAuth(header: string | undefined): { user: string; pass: 
     return { user: raw.slice(0, idx), pass: raw.slice(idx + 1) };
 }
 
-async function startMockMihomoController() {
+async function startMockMihomoController(delayForNode?: (id: string) => number | null) {
     const selected: Record<string, string> = {};
+    const tested: string[] = [];
     let reloadCount = 0;
     const server = http.createServer((req, res) => {
         const chunks: Buffer[] = [];
@@ -94,8 +95,16 @@ async function startMockMihomoController() {
                 return;
             }
             if (url.startsWith('/proxies/') && url.includes('/delay')) {
+                const nodeId = decodeURIComponent(url.slice('/proxies/'.length).split('/delay')[0]);
+                tested.push(nodeId);
+                const delay = delayForNode ? delayForNode(nodeId) : 38;
+                if (delay === null) {
+                    res.writeHead(504);
+                    res.end();
+                    return;
+                }
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ delay: 38 }));
+                res.end(JSON.stringify({ delay }));
                 return;
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -107,6 +116,7 @@ async function startMockMihomoController() {
     return {
         url: `http://127.0.0.1:${port}`,
         selected,
+        tested,
         getReloadCount: () => reloadCount,
         close: () => new Promise<void>((resolve) => server.close(() => resolve())),
     };
@@ -210,6 +220,47 @@ const SAMPLE_TWO_NODES = [
     'vless://11111111-2222-3333-4444-555555555555@de-alpha.example.net:443?security=tls&sni=de-alpha.example.net#DE%20Alpha',
     'trojan://topsecret-password-999@nl-beta.example.net:443?sni=nl-beta.example.net#NL%20Beta',
 ].join('\n');
+
+test('Opening-thread latency probes cover the whole pool, coalesce, stream results, and preserve sticky routes', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-passive-latency-'));
+    let pinnedId = '';
+    const ctrl = await startMockMihomoController(id => id === pinnedId ? null : 12);
+    let netCfg: NetworkConfig = { ...defaultNetworkConfig, proxyMode: 'builtin', builtin: { ...defaultBuiltinProxyConfig } };
+    const events: ServiceEventPayload[] = [];
+    const mgr = new MihomoManager({
+        dataDir: dir, emitEvent: event => events.push(event), getNetworkConfig: () => netCfg,
+        saveBuiltinConfig: async builtin => { netCfg = { ...netCfg, builtin }; },
+        getSystemProxy: async () => null,
+        mockEndpoints: { controllerUrl: ctrl.url, controllerSecret: 'test', muxPort: 18890, muxPassword: 'test', browserPort: 18891, terminalPort: 18892 },
+    });
+    try {
+        await mgr.addSubscription({ source: Array.from({ length: 121 }, (_, i) =>
+            `trojan://fixture-password@node-${i}.example.net:443#Node%20${i}`).join('\n') });
+        await mgr.ensureCoreRunning();
+        pinnedId = mgr.allNodes()[0].id;
+        await mgr.selectDefaultNode(pinnedId);
+        await mgr.setProviderScopeRoute('foreign', `node:${pinnedId}`);
+        const before = mgr.getStatus();
+        const selections = { ...ctrl.selected };
+        const eventCount = events.length;
+        const first = mgr.testNodes({ target: 'general' });
+        const simultaneous = mgr.testNodes({ target: 'general' });
+        assert.equal(first, simultaneous, 'Rapid navigation shares the in-flight pool probe');
+        const after = await first;
+        assert.equal(new Set(ctrl.tested).size, 121, 'No 16/48/100-node truncation');
+        assert.equal(ctrl.tested.length, 121, 'Overlapping probes do not duplicate traffic');
+        assert.ok(after.nodes.every(node => node.testedAt !== null));
+        assert.equal(after.activeNodeId, before.activeNodeId, 'A failed ping does not replace a sticky node');
+        assert.equal(after.opencodeNodeId, before.opencodeNodeId);
+        assert.equal(after.builtinConfig.foreignThreadRoute, `node:${pinnedId}`);
+        assert.deepEqual(ctrl.selected, selections, 'Probes never write select-group routes');
+        assert.ok(events.length > eventCount + 10, 'Probe progress is pushed in batches');
+    } finally {
+        await mgr.shutdown();
+        await ctrl.close();
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});
 
 test('MihomoManager encrypts subscriptions with keyring master key, masks secrets, and supports memory-only fallback', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-proxy-vault-'));

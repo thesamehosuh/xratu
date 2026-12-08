@@ -325,24 +325,18 @@ export const MessageList = forwardRef<HTMLDivElement, MessageListProps>(function
                     <span>{t('historyShowEarlier')}</span>
                 </button>
             )}
-            {visibleHistory.map(({ message, absIndex }) =>
+            {/* Keep the live row in the same keyed list when it becomes history.
+                Separate sibling lists remount the bubble and replay every line. */}
+            {[...visibleHistory, ...(isTrailingStreaming && lastMessage && !lastMessage.hidden && messages.length - 1 >= start
+                ? [{ message: lastMessage, absIndex: messages.length - 1 }] : [])].map(({ message, absIndex }) =>
                 renderItem(
                     message,
                     absIndex,
-                    checkpoints.get(message.id),
-                    checkpointNumbers.get(message.id) ?? 0,
+                    isTrailingStreaming && message === lastMessage ? history.lastCheckpoint : checkpoints.get(message.id),
+                    isTrailingStreaming && message === lastMessage ? history.lastCheckpointNumber : checkpointNumbers.get(message.id) ?? 0,
                     userIndexOf.get(message.id),
                 )
             )}
-            {isTrailingStreaming && lastMessage && !lastMessage.hidden && messages.length - 1 >= start &&
-                renderItem(
-                    lastMessage,
-                    messages.length - 1,
-                    history.lastCheckpoint,
-                    history.lastCheckpointNumber,
-                    undefined,
-                )
-            }
             {endContent}
             </div>
         </div>

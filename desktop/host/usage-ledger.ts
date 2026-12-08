@@ -6,7 +6,7 @@ import {
     type GatewayRate, type ModelPrice, type PriceOverride,
 } from '../../packages/engine/src/pricing';
 import {
-    baseUrlHost, isIranianProvider, providerIdForUrl, providerLabelForUrl,
+    baseUrlHost, isIranianProvider, providerIdForUrl, usageProviderIdentity,
 } from '../../packages/engine/src/providerIdentity';
 import type { DesktopUsageState } from '../shared/workflow-contracts';
 
@@ -117,7 +117,7 @@ export class UsageLedger {
             const outputTokens = Math.max(0, Math.floor(input.outputTokens || 0));
             const cachedTokens = Math.max(0, Math.floor(input.cachedTokens || 0));
             const cacheWriteTokens = Math.max(0, Math.floor(input.cacheWriteTokens || 0));
-            const reportedCostUsd = typeof input.costUsd === 'number' && Number.isFinite(input.costUsd) && input.costUsd > 0
+            const reportedCostUsd = typeof input.costUsd === 'number' && Number.isFinite(input.costUsd) && input.costUsd >= 0
                 ? input.costUsd
                 : undefined;
             if (inputTokens === 0 && outputTokens === 0 && reportedCostUsd === undefined) return;
@@ -129,7 +129,10 @@ export class UsageLedger {
             const iranian = isIranianProvider(providerId);
             const gatewayRate = ledger.gatewayRates[host] ?? null;
 
-            const providerPrice = this.resolveProviderPrice?.(input.endpoint, model) ?? null;
+            // Codex subscription usage has no provider quote. Use the verified
+            // standard API table instead of cross-provider models.dev inference.
+            const providerPrice = /^(?:cli:\/\/)?codex$/i.test(input.endpoint)
+                ? null : this.resolveProviderPrice?.(input.endpoint, model) ?? null;
             const resolved = resolvePrice(model, ledger.overrides, {
                 host,
                 iranian,
@@ -266,11 +269,11 @@ export class UsageLedger {
 
                 let prov = providerMap.get(cell.host);
                 if (!prov) {
-                    const pid = providerIdForUrl(cell.host);
+                    const identity = usageProviderIdentity(cell.host);
                     prov = {
                         host: cell.host,
-                        label: providerLabelForUrl(cell.host) === 'Custom' ? cell.host : providerLabelForUrl(cell.host),
-                        iranian: isIranianProvider(pid),
+                        label: identity.label,
+                        iranian: isIranianProvider(identity.id),
                         input: 0,
                         output: 0,
                         cached: 0,
@@ -310,7 +313,8 @@ export class UsageLedger {
         const rates: DesktopUsageState['rates'] = [...modelHostTotals.values()].map((entry) => {
             const pid = entry.host ? providerIdForUrl(entry.host) : 'custom';
             const iranian = isIranianProvider(pid);
-            const providerPrice = entry.host ? (this.resolveProviderPrice?.(entry.host, entry.id) ?? null) : null;
+            const providerPrice = entry.host && usageProviderIdentity(entry.host).id !== 'codex'
+                ? (this.resolveProviderPrice?.(entry.host, entry.id) ?? null) : null;
             const resolved = resolvePrice(entry.id, ledger.overrides, {
                 host: entry.host || null,
                 iranian,

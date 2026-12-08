@@ -8,10 +8,15 @@ import { MessageList } from '../src/components/MessageList';
 import { ReviewDiff, reviewLines } from '../src/components/ReviewDiff';
 import { setLocale } from '../src/i18n';
 import { closeTabs, defaultDockLayout, movePanel, readDockLayout } from '../src/dockLayout';
-import { reorderSidebarThreads } from '../src/desktopSidebarOrder';
+import { compareSettledThreads, reorderSidebarThreads } from '../src/desktopSidebarOrder';
 import { buildTurnDiffTree } from '../src/turnDiffTree';
 import type { ChatMessage, Step } from '../src/types';
 setLocale('en');
+assert.deepEqual([
+    { id: 'pinned-custom-first', settledAt: 10, updatedAt: 90 },
+    { id: 'newest', settledAt: 30, updatedAt: 30 },
+    { id: 'middle', settledAt: 20, updatedAt: 60 },
+].sort(compareSettledThreads).map(thread => thread.id), ['newest', 'middle', 'pinned-custom-first'], 'Settled date wins over active shelf ordering and later metadata updates');
 const dedupedTree = buildTurnDiffTree([
     { id: 'e1', state: 'applied', toolName: 'edit_file', diff: { file: 'desktop/test/window.cjs', added: 59, removed: 0, lines: [] } },
     { id: 'e2', state: 'applied', toolName: 'edit_file', diff: { file: 'desktop/test/window.cjs', added: 1, removed: 1, lines: [] } },
