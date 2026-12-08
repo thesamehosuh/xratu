@@ -674,11 +674,11 @@ test('maintenance omits removed history and metadata controls; history service p
         };
 
         const panel = await openDataSettings();
-        await panel.getByText('Xratu 0.1.0', { exact: true }).waitFor();
+        await panel.getByText('Xratu 0.1.1', { exact: true }).waitFor();
         await panel.getByRole('button', { name: 'Check for updates', exact: true }).click();
         const updatesDialog = page.getByRole('dialog', { name: 'App updates', exact: true });
         await updatesDialog.waitFor();
-        await updatesDialog.getByText('Xratu 0.1.0', { exact: true }).waitFor();
+        await updatesDialog.getByText('Xratu 0.1.1', { exact: true }).waitFor();
         await updatesDialog.getByRole('button', { name: 'Release page', exact: true }).waitFor();
         await page.keyboard.press('Escape');
         await updatesDialog.waitFor({ state: 'hidden' });
@@ -724,7 +724,7 @@ test('maintenance omits removed history and metadata controls; history service p
         assert.equal(await prompt.inputValue(), 'Keep my draft');
         await page.reload();
         const reopenedPanel = await openDataSettings();
-        await reopenedPanel.getByText('Xratu 0.1.0', { exact: true }).waitFor();
+        await reopenedPanel.getByText('Xratu 0.1.1', { exact: true }).waitFor();
         const currentItem = imported.items.find(item => item.title === 'Current conversation');
         const currentThread = await page.evaluate(({ id, itemId }) => window.workspace.readHistory(id, itemId),
             { id: archive.id, itemId: currentItem.id });
@@ -3394,7 +3394,7 @@ test('Phase E: Xratu visual identity, spacious left sidebar, translucent Add Pro
 
         // Maintenance & about
         await settings.locator('.desktop-settings-nav').getByRole('button', { name: 'Maintenance & about', exact: true }).click();
-        await settings.getByText('Xratu 0.1.0', { exact: true }).waitFor();
+        await settings.getByText('Xratu 0.1.1', { exact: true }).waitFor();
 
         // Verify desktopPrefs persisted cleanly to projects.json
         const persisted = JSON.parse(await fs.readFile(path.join(profile, 'projects.json'), 'utf8'));

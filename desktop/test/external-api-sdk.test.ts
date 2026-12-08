@@ -173,7 +173,7 @@ test('external API security: discovery, CSRF/Host, private search guard, scopes,
         sseUrl: 'http://127.0.0.1:49999/v1/events',
         mcpUrl: 'http://127.0.0.1:49999/mcp',
         startedAt: new Date().toISOString(),
-        appVersion: '0.1.0',
+        appVersion: '0.1.1',
         capabilities: { browser: false, keyring: false },
     });
     assert.equal(await readRuntimeState(dataDir), undefined);
@@ -269,7 +269,7 @@ test('external API security: discovery, CSRF/Host, private search guard, scopes,
         const fakeServer = http.createServer((req, res) => {
             if (req.url === '/v1/health') {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, app: 'xratu-desktop', version: '0.1.0', pid: process.pid, headless: false, capabilities: { browser: false, keyring: false } }));
+                res.end(JSON.stringify({ ok: true, app: 'xratu-desktop', version: '0.1.1', pid: process.pid, headless: false, capabilities: { browser: false, keyring: false } }));
                 return;
             }
             res.writeHead(404);
