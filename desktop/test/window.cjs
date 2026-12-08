@@ -1047,14 +1047,21 @@ test('push-streamed conversation reads files, reconnects, stops and restores int
         // On 1024px Windows/macOS CI displays the panel opens near max width, so
         // drag inward (+100) when widening by 100px would hit the max clamp.
         const dragDelta = maxPanelWidth - beforeResize.width >= 105 ? -100 : 100;
+        const availableTravel = dragDelta < 0
+            ? maxPanelWidth - beforeResize.width
+            : beforeResize.width - 300;
+        const expectedMove = Math.min(90, Math.max(40, Math.floor(availableTravel) - 10));
         await page.mouse.move(resizeHandle.x + resizeHandle.width / 2, resizeHandle.y + 160);
         await page.mouse.down();
         await page.mouse.move(resizeHandle.x + dragDelta, resizeHandle.y + 160, { steps: 24 });
         await page.mouse.up();
         const afterResize = await surfacePanel.boundingBox();
+        const actualMove = dragDelta < 0
+            ? afterResize.width - beforeResize.width
+            : beforeResize.width - afterResize.width;
         assert.ok(
-            dragDelta < 0 ? afterResize.width > beforeResize.width + 90 : afterResize.width < beforeResize.width - 90,
-            `Expected panel width to move by >90px (before=${beforeResize.width}, after=${afterResize.width}, delta=${dragDelta})`,
+            actualMove >= expectedMove,
+            `Expected panel width to move by >=${expectedMove}px (before=${beforeResize.width}, after=${afterResize.width}, delta=${dragDelta})`,
         );
         assert.ok(await page.evaluate(() => window.paneObserverRegistrations <= 2), 'Pane observers stay mounted throughout the drag');
         const savedWidth = await page.evaluate(() => Number(localStorage.getItem('xratu-desktop:surface-panel-width')));
