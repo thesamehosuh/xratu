@@ -12,7 +12,7 @@ npm run build
 npm pack -w @xratu/sdk
 ```
 
-In your application, run `npm install /path/to/xratu-sdk-0.1.2.tgz`, using the tarball path and filename printed by npm. To put the CLI on `PATH`, run `npm link` from the built repository root and ensure npm's global executable directory is on `PATH`. You can also run `node out/desktop/host/xratu-cli.cjs` directly from the repository root.
+In your application, run `npm install /path/to/xratu-sdk-0.1.3.tgz`, using the tarball path and filename printed by npm. To put the CLI on `PATH`, run `npm link` from the built repository root and ensure npm's global executable directory is on `PATH`. You can also run `node out/desktop/host/xratu-cli.cjs` directly from the repository root.
 
 ## Quick start (TypeScript SDK)
 

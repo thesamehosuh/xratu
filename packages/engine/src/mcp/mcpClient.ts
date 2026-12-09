@@ -1091,7 +1091,7 @@ export class ExternalMcpManager {
                 await connection.request('initialize', {
                     protocolVersion: MCP_PROTOCOL_VERSION,
                     capabilities: {},
-                    clientInfo: { name: 'xratu-desktop', version: '0.1.2' },
+                    clientInfo: { name: 'xratu-desktop', version: '0.1.3' },
                 }, timeout);
                 await connection.notify('notifications/initialized', {});
 

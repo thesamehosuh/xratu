@@ -1,6 +1,6 @@
 {
   "name": "@xratu/sdk",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "TypeScript SDK for calling Xratu Desktop and headless Xratu with full capabilities",
   "license": "Apache-2.0",
   "main": "out/index.js",
