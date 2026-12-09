@@ -77,11 +77,11 @@ function findPreviousTag(currentTag) {
 
 function readCommits(previousTag, ref) {
     const range = previousTag ? `${previousTag}..${ref}` : ref;
-    const raw = git(['log', '--no-merges', '--reverse', '--format=%H%x1f%s%x1f%an', range]);
+    const raw = git(['log', '--no-merges', '--reverse', '--format=%H%x1f%s%x1f%an%x1f%ae', range]);
     if (!raw) return [];
     return raw.split('\n').filter(Boolean).map((line) => {
-        const [sha = '', subject = '', author = ''] = line.split('\x1f');
-        return { sha, subject: subject.trim(), author: author.trim() };
+        const [sha = '', subject = '', author = '', email = ''] = line.split('\x1f');
+        return { sha, subject: subject.trim(), author: author.trim(), email: email.trim().toLowerCase() };
     });
 }
 
@@ -112,7 +112,9 @@ export function formatReleaseNotes({ tag, previousTag, repo, commits }) {
         && !commit.author.endsWith('[bot]')
     ));
 
-    const contributors = new Set(relevant.map((c) => c.author).filter(Boolean));
+    const contributors = new Set(
+        relevant.map((c) => (c.email || c.author).trim().toLowerCase()).filter(Boolean),
+    );
     const features = [];
     const improvements = [];
     const fixes = [];

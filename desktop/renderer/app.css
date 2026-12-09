@@ -9594,7 +9594,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   justify-content: center;
 }
 
-.xratu-update-ring {
+.xratu-sidebar-rail-btn svg.xratu-update-ring {
   position: absolute;
   inset: 0;
   inline-size: 32px;
@@ -11555,7 +11555,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 /* Unified Icon Scale + Saved Provider Breathing Room */
-.xratu-sidebar-rail-btn svg {
+.xratu-sidebar-rail-btn svg:not(.xratu-update-ring) {
   inline-size: var(--xratu-icon-md);
   block-size: var(--xratu-icon-md);
 }

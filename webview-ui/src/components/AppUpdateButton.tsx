@@ -317,6 +317,12 @@ export function AppUpdateButton({
                     setHovered(false);
                     scheduleClose();
                 }}
+                onFocus={scheduleOpen}
+                onBlur={(event) => {
+                    const nextTarget = event.relatedTarget as Node | null;
+                    if (nextTarget && popoverRef.current?.contains(nextTarget)) return;
+                    scheduleClose();
+                }}
                 onClick={() => {
                     clearTimers();
                     setPopoverOpen(false);
@@ -406,6 +412,19 @@ export function AppUpdateButton({
                                 }
                             }}
                             onMouseLeave={scheduleClose}
+                            onFocus={() => {
+                                if (closeTimerRef.current !== null) {
+                                    window.clearTimeout(closeTimerRef.current);
+                                    closeTimerRef.current = null;
+                                }
+                            }}
+                            onBlur={(event) => {
+                                const nextTarget = event.relatedTarget as Node | null;
+                                if (nextTarget && (popoverRef.current?.contains(nextTarget) || buttonRef.current?.contains(nextTarget))) {
+                                    return;
+                                }
+                                scheduleClose();
+                            }}
                         >
                             <div className="xratu-update-popover-head">
                                 <div className="xratu-update-popover-versions" dir="ltr">
