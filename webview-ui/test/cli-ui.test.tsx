@@ -22,7 +22,7 @@ import { strings } from '../../desktop/shared/strings';
 import { ProviderIcon } from '../src/components/ProviderIcon';
 import { usageProviderIdentity } from '../../packages/engine/src/providerIdentity';
 import { ComposerProxyPill } from '../src/components/ComposerProxyPill';
-import { AppUpdateButton, extractChangelogSummary, formatUpdatePercent, updateButtonTooltip } from '../src/components/AppUpdateButton';
+import { AppUpdateButton, extractChangelogSummary, formatUpdatePercent, shouldShowUpdatePopover, updateButtonTooltip } from '../src/components/AppUpdateButton';
 import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
 import { defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
 
@@ -117,6 +117,34 @@ test('AppUpdateButton transitions across scanning, update, circular progress, an
     const trimmed = extractChangelogSummary(availableState.notes);
     assert.match(trimmed, /Fixed AppImage relaunch/);
     assert.doesNotMatch(trimmed, /<details>/);
+
+    // Hover changelog popover is enabled only when an update or error exists, never on up-to-date/idle/checking.
+    const upToDateState: AppUpdateState = { ...availableState, currentVersion: '0.1.2', phase: 'up-to-date' };
+    const errorState: AppUpdateState = { ...base, phase: 'error', error: 'Network error' };
+    assert.equal(shouldShowUpdatePopover(base), false);
+    assert.equal(shouldShowUpdatePopover({ ...base, phase: 'checking', notes: availableState.notes }), false);
+    assert.equal(shouldShowUpdatePopover(upToDateState), false);
+    assert.equal(shouldShowUpdatePopover(availableState), true);
+    assert.equal(shouldShowUpdatePopover(downloadingState), true);
+    assert.equal(shouldShowUpdatePopover(readyState), true);
+    assert.equal(shouldShowUpdatePopover(errorState), true);
+
+    const upToDateHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'en',
+        state: upToDateState,
+        onAction: () => undefined,
+    }));
+    const errorHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'en',
+        state: errorState,
+        onAction: () => undefined,
+    }));
+    assert.doesNotMatch(checkingHtml, /aria-haspopup="dialog"/);
+    assert.doesNotMatch(upToDateHtml, /aria-haspopup="dialog"/);
+    assert.match(availableHtml, /aria-haspopup="dialog"/);
+    assert.match(downloadingHtml, /aria-haspopup="dialog"/);
+    assert.match(readyHtml, /aria-haspopup="dialog"/);
+    assert.match(errorHtml, /aria-haspopup="dialog"/);
 });
 
 test('Missing selected proxy nodes show a localized recovery label instead of internal IDs', () => {

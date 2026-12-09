@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { isTransientFsLockError, readFileUtf8WithRetry, renameWithRetry } from './fs-retry';
 import {
     costForUsage, resolvePrice,
     type GatewayRate, type ModelPrice, type PriceOverride,
@@ -78,7 +79,7 @@ export class UsageLedger {
     private async load(): Promise<StoredUsageLedger> {
         if (this.state) return this.state;
         try {
-            const raw = JSON.parse(await readFile(this.filePath, 'utf8')) as Partial<StoredUsageLedger>;
+            const raw = JSON.parse(await readFileUtf8WithRetry(this.filePath)) as Partial<StoredUsageLedger>;
             if (raw && raw.version === 1 && Array.isArray(raw.days)) {
                 this.state = {
                     version: 1,
@@ -91,7 +92,8 @@ export class UsageLedger {
                 };
                 return this.state;
             }
-        } catch {
+        } catch (error) {
+            if (isTransientFsLockError(error)) throw error;
             // Missing or unreadable ledger starts fresh.
         }
         this.state = emptyLedger();
@@ -101,8 +103,12 @@ export class UsageLedger {
     private async persist(ledger: StoredUsageLedger): Promise<void> {
         await mkdir(path.dirname(this.filePath), { recursive: true });
         const tmp = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
-        await writeFile(tmp, JSON.stringify(ledger, null, 2), 'utf8');
-        await rename(tmp, this.filePath);
+        try {
+            await writeFile(tmp, JSON.stringify(ledger, null, 2), 'utf8');
+            await renameWithRetry(tmp, this.filePath);
+        } finally {
+            await rm(tmp, { force: true }).catch(() => undefined);
+        }
     }
 
     private enqueue<T>(fn: () => Promise<T>): Promise<T> {

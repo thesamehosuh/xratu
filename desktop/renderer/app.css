@@ -9571,11 +9571,11 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 .xratu-update-rail-btn.is-error {
-  color: var(--vscode-editorWarning-foreground, #f59e0b);
+  color: var(--vscode-errorForeground, #e09690);
 }
 
 .xratu-update-rail-btn .desktop-footer-dot.is-error {
-  background: var(--vscode-editorWarning-foreground, #f59e0b);
+  background: var(--vscode-errorForeground, #e09690);
 }
 
 .xratu-update-icon-stage {
@@ -9739,7 +9739,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 .xratu-update-popover-status.is-error {
-  color: var(--vscode-editorWarning-foreground, #f59e0b);
+  color: var(--vscode-errorForeground, #e09690);
 }
 
 .xratu-update-popover-progress {

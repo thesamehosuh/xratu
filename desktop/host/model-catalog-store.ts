@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { renameWithRetry } from './fs-retry';
 import {
     fetchModelsDevCatalog,
     MODELS_DEV_RETRY_MS,
@@ -73,7 +74,7 @@ async function atomicWriteText(filePath: string, content: string): Promise<void>
         } finally {
             await handle.close();
         }
-        await rename(temp, filePath);
+        await renameWithRetry(temp, filePath);
     } finally {
         await rm(temp, { force: true }).catch(() => undefined);
     }

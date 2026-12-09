@@ -8,19 +8,27 @@ import { InfoTip, SettingsRow, SettingsSwitch } from './components/SettingsContr
 export function DesktopBrowserSettings({
     language,
     snapshot,
+    desktopPrefs,
     onSnapshotChange,
+    onUpdateDesktopPrefs,
     onSavedToast,
 }: {
     language: Locale;
     snapshot?: Snapshot;
+    desktopPrefs?: DesktopPrefs;
     onSnapshotChange: (next: Snapshot) => void;
+    onUpdateDesktopPrefs?: (patch: Partial<DesktopPrefs>) => Promise<void>;
     onSavedToast?: () => void;
 }) {
     const labels = strings[language];
-    const prefs: DesktopPrefs = snapshot?.desktopPrefs ?? defaultDesktopPrefs;
+    const prefs: DesktopPrefs = desktopPrefs ?? snapshot?.desktopPrefs ?? defaultDesktopPrefs;
     const [saving, setSaving] = useState(false);
 
     const update = async (patch: Partial<DesktopPrefs>) => {
+        if (onUpdateDesktopPrefs) {
+            await onUpdateDesktopPrefs(patch);
+            return;
+        }
         setSaving(true);
         try {
             const reply = await window.workspace.saveDesktopPrefs({ ...prefs, ...patch });

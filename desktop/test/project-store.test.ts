@@ -9,6 +9,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { command, maxRecentProjects, serviceRequest, serviceResponse, type Reply } from '../shared/contracts';
 import { ProjectStore } from '../host/project-store';
+import { withFsLockRetry } from '../host/fs-retry';
 import { listProjectDirectory, readProjectFilePreview } from '../host/browse-project-folders';
 import { isAllowedModelEndpoint } from '../shared/model-connection';
 import { isPublicProviderAddress, modelTransport } from '../host/model-transport';
@@ -486,4 +487,27 @@ test('saveNetworkConfig preserves proxy credentials across trailing-slash differ
     const staleSessionB = randomUUID();
     const afterStaleB = success(await store.selectThreadIfActiveUnselected(projectB.id, staleSessionB));
     equal(afterStaleB.projects[0].sessionId, firstSessionB);
+});
+
+test('withFsLockRetry recovers from transient Windows EPERM/EBUSY/EACCES locks and fails fast on non-lock errors', async () => {
+    const transientCodes = ['EPERM', 'EBUSY', 'EACCES'] as const;
+    let attempts = 0;
+    const recovered = await withFsLockRetry(async () => {
+        if (attempts < transientCodes.length) {
+            const err = Object.assign(new Error(`lock ${transientCodes[attempts]}`), { code: transientCodes[attempts] });
+            attempts += 1;
+            throw err;
+        }
+        attempts += 1;
+        return 'saved';
+    }, { delaysMs: [1, 1, 1] });
+    equal(recovered, 'saved');
+    equal(attempts, 4);
+
+    let enoentAttempts = 0;
+    await rejects(withFsLockRetry(async () => {
+        enoentAttempts += 1;
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    }, { delaysMs: [1, 1, 1] }), { code: 'ENOENT' });
+    equal(enoentAttempts, 1, 'non-lock errors must not be retried');
 });

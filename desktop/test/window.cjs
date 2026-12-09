@@ -827,6 +827,7 @@ test('provider connection keeps the draft through key rejection and service rest
 
         const pid = await servicePid(app);
         await app.evaluate((_electron, service) => process.kill(service), pid);
+        await page.locator('.desktop-toast[role="alert"]').getByText(/service disconnected/).waitFor();
         await page.reload();
         await thread.getByText('Authenticated reply.', { exact: true }).waitFor();
         await prompt.fill('A draft after service restart');
@@ -4357,9 +4358,10 @@ test('concurrent Codex and OpenCode bridges keep separate previews and downloads
         const page = await app.firstWindow();
         page.setDefaultTimeout(20_000);
         await page.setViewportSize({ width: 1280, height: 760 });
-        assert.equal((await page.evaluate(customPaths => window.workspace.saveEngineConfig({
+        const saveEngineReply = await page.evaluate(customPaths => window.workspace.saveEngineConfig({
             activeEngine: 'xratu', enabledEngines: ['codex', 'opencode'], customPaths,
-        }), binary)).status, 'ok');
+        }), binary);
+        assert.equal(saveEngineReply.status, 'ok', JSON.stringify(saveEngineReply));
 
         const home = await app.evaluate(({ app }) => app.getPath('home'));
         const welcomeOpen = await reachWelcomeWorkspace(page);
@@ -4549,14 +4551,16 @@ test('switching engines in model selector keeps a model selected and prevents re
         const page = await app.firstWindow();
         page.setDefaultTimeout(12_000);
         await page.setViewportSize({ width: 1280, height: 740 });
-        assert.equal((await page.evaluate(async (baseUrl) => window.workspace.saveConnection({
+        const saveConnReply = await page.evaluate(async (baseUrl) => window.workspace.saveConnection({
             providerId: 'ollama', label: 'Local Fixture', endpoint: baseUrl, model: 'gpt-5.4', setActive: true,
-        }), endpoint)).status, 'ok');
-        assert.equal((await page.evaluate(async (paths) => window.workspace.saveEngineConfig({
+        }), endpoint);
+        assert.equal(saveConnReply.status, 'ok', JSON.stringify(saveConnReply));
+        const saveEnginesReply = await page.evaluate(async (paths) => window.workspace.saveEngineConfig({
             activeEngine: 'xratu',
             enabledEngines: ['claude', 'codex', 'opencode'],
             customPaths: paths,
-        }), { claude: claudeBin, codex: codexBin, opencode: opencodeBin })).status, 'ok');
+        }), { claude: claudeBin, codex: codexBin, opencode: opencodeBin });
+        assert.equal(saveEnginesReply.status, 'ok', JSON.stringify(saveEnginesReply));
 
         const welcomeOpen = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [repo] }, await app.evaluate(({ app }) => app.getPath('home')));

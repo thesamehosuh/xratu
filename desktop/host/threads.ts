@@ -3,7 +3,8 @@ import { clampModeToLimit, isModeWithinLimit, type ApiModeLimit } from '../share
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { isTransientFsLockError, readFileUtf8WithRetry, renameWithRetry } from './fs-retry';
 import { z } from 'zod';
 import { xratuEngine } from '../../packages/engine/src/engines/xratuEngine';
 import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
@@ -748,12 +749,13 @@ export class Threads {
         const cached = this.threadMetaByProject.get(projectId);
         if (cached) return cached;
         try {
-            const raw = await readFile(this.threadMetaFile(projectId), 'utf8');
+            const raw = await readFileUtf8WithRetry(this.threadMetaFile(projectId));
             const parsed = threadMetaMapSchema.safeParse(JSON.parse(raw));
             const map = parsed.success ? parsed.data : {};
             this.threadMetaByProject.set(projectId, map);
             return map;
-        } catch {
+        } catch (error) {
+            if (isTransientFsLockError(error)) throw error;
             const empty: Record<string, ThreadMetaEntry> = {};
             this.threadMetaByProject.set(projectId, empty);
             return empty;
@@ -775,7 +777,7 @@ export class Threads {
             await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
             try {
                 await writeFile(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
-                await rename(temp, file);
+                await renameWithRetry(temp, file);
                 this.threadMetaByProject.set(projectId, next);
             } finally {
                 await rm(temp, { force: true }).catch(() => undefined);
