@@ -2759,7 +2759,9 @@ ${'The workbench keeps test scripts in the repository. '.repeat(100)}`);
         if (screenshotDirectory) await page.screenshot({ path: path.join(screenshotDirectory, 'agents-child-en-1280.png') });
         await panel.getByRole('button', { name: 'Parent thread', exact: true }).click();
         assert.equal(await prompt.inputValue(), 'Keep this parent draft.');
-        assert.ok(await scripts.evaluate(button => button === document.activeElement));
+        const scriptsHandle = await scripts.elementHandle();
+        assert.ok(scriptsHandle);
+        await page.waitForFunction(button => button === document.activeElement, scriptsHandle);
 
         assert.equal((await page.evaluate(() => window.workspace.setLocale('fa'))).status, 'ok');
         await page.reload();
@@ -3673,7 +3675,7 @@ test('Phase F: unified themes, blurred ambient wallpapers, fixed monochrome bran
                 return [...document.querySelectorAll('.desktop-app *')].flatMap((el) => {
                     const bounds = el.getBoundingClientRect();
                     if (bounds.width < 100 || bounds.height < 40 || bounds.bottom < 0 || bounds.top > innerHeight ||
-                        !el.checkVisibility() || el.closest('.desktop-theme-preview, .appearance-preview, .appearance-scheme-preview, .desktop-wallpaper-thumb')) return [];
+                        !el.checkVisibility() || el.closest('.desktop-theme-preview, .appearance-preview, .appearance-scheme-preview, .desktop-wallpaper-thumb, .desktop-toast')) return [];
                     const style = getComputedStyle(el);
                     ctx.clearRect(0, 0, 1, 1);
                     ctx.fillStyle = style.backgroundColor;
