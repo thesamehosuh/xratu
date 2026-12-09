@@ -59,7 +59,8 @@ import {
 import {
     cancelAppUpdateCmd, checkAppUpdatesCmd, downloadAppUpdateCmd, getAppUpdateStateCmd,
 } from '../shared/updater-contracts';
-import { isPathInsideDir, swapAppImageAtomic } from './app-updater';
+import { buildCleanAppImageRelaunchEnv, isPathInsideDir, swapAppImageAtomic } from './app-updater';
+import { XRATU_APP_VERSION } from '../shared/version';
 import { spawn } from 'node:child_process';
 import { historyPreview, historyCommit, historyList, historyRead } from '../shared/history-import';
 import { existsSync } from 'node:fs';
@@ -141,6 +142,8 @@ let folderDialogOpen = false;
 let importApproval: { token: string; projectId: string; generation: number } | undefined;
 let quitting = false;
 let stopped = false;
+let pendingAppImageRelaunch: string | null = null;
+let appUpdateInstallInFlight: Promise<void> | null = null;
 const noArgs = z.tuple([]);
 const invalid: Reply = { status: 'error', code: 'invalidRequest' };
 
@@ -862,74 +865,96 @@ function installIpc() {
 
     ipcMain.handle(channels.installAppUpdate, async (event, ...args: unknown[]): Promise<BridgeReply> => {
         if (!canInvoke(event) || !noArgs.safeParse(args).success) return invalid;
-        const plan = await service.request({ type: 'prepareAppUpdateInstall' });
-        if (plan.status !== 'appUpdateInstallPlan') return plan;
-
-        const stagingDir = path.join(app.getPath('userData'), 'updates', 'staging');
-        if (!isPathInsideDir(plan.filePath, stagingDir)) {
+        if (appUpdateInstallInFlight) {
             return {
                 status: 'appUpdateState',
                 state: {
-                    ...plan.state,
-                    phase: 'error',
-                    errorCode: 'installFailed',
-                    error: 'Refused to execute installer outside update staging directory.',
+                    currentVersion: XRATU_APP_VERSION,
+                    phase: 'installing',
+                    downloadedBytes: 0,
                 },
             };
         }
-
+        let releaseInstallGuard: (() => void) | undefined;
+        appUpdateInstallInFlight = new Promise<void>((resolve) => {
+            releaseInstallGuard = resolve;
+        });
         try {
-            if (plan.installKind === 'nsis' && process.platform === 'win32' && plan.filePath.toLowerCase().endsWith('.exe')) {
-                const child = spawn(plan.filePath, [], {
-                    detached: true,
-                    stdio: 'ignore',
-                    windowsHide: false,
-                });
-                child.unref();
-                setTimeout(() => app.quit(), 350);
+            const plan = await service.request({ type: 'prepareAppUpdateInstall' });
+            if (plan.status !== 'appUpdateInstallPlan') return plan;
+
+            const stagingDir = path.join(app.getPath('userData'), 'updates', 'staging');
+            if (!isPathInsideDir(plan.filePath, stagingDir)) {
                 return {
-                    status: 'appUpdateInstallResult',
-                    action: 'launchedInstaller',
-                    state: { ...plan.state, phase: 'installing' },
+                    status: 'appUpdateState',
+                    state: {
+                        ...plan.state,
+                        phase: 'error',
+                        errorCode: 'installFailed',
+                        error: 'Refused to execute installer outside update staging directory.',
+                    },
                 };
             }
 
-            if (plan.installKind === 'appimage' && process.platform === 'linux' && process.env.APPIMAGE) {
-                const targetAppImage = process.env.APPIMAGE.trim();
-                await swapAppImageAtomic(plan.filePath, targetAppImage);
-                app.relaunch({ execPath: targetAppImage });
-                setTimeout(() => app.quit(), 350);
-                return {
-                    status: 'appUpdateInstallResult',
-                    action: 'relaunchedAppImage',
-                    state: { ...plan.state, phase: 'installing' },
-                };
-            }
+            try {
+                if (plan.installKind === 'nsis' && process.platform === 'win32' && plan.filePath.toLowerCase().endsWith('.exe')) {
+                    const child = spawn(plan.filePath, [], {
+                        detached: true,
+                        stdio: 'ignore',
+                        windowsHide: false,
+                    });
+                    child.on('error', (err) => {
+                        console.error('[updater] Failed to launch Windows installer:', err.message);
+                    });
+                    child.unref();
+                    setTimeout(() => app.quit(), 350);
+                    return {
+                        status: 'appUpdateInstallResult',
+                        action: 'launchedInstaller',
+                        state: { ...plan.state, phase: 'installing' },
+                    };
+                }
 
-            const openError = await shell.openPath(plan.filePath);
-            if (openError) {
-                shell.showItemInFolder(plan.filePath);
+                if (plan.installKind === 'appimage' && process.platform === 'linux' && process.env.APPIMAGE) {
+                    const targetAppImage = path.resolve(process.env.APPIMAGE.trim());
+                    await swapAppImageAtomic(plan.filePath, targetAppImage);
+                    pendingAppImageRelaunch = targetAppImage;
+                    setTimeout(() => app.quit(), 250);
+                    return {
+                        status: 'appUpdateInstallResult',
+                        action: 'relaunchedAppImage',
+                        state: { ...plan.state, phase: 'installing' },
+                    };
+                }
+
+                const openError = await shell.openPath(plan.filePath);
+                if (openError) {
+                    shell.showItemInFolder(plan.filePath);
+                    return {
+                        status: 'appUpdateInstallResult',
+                        action: 'revealedFile',
+                        state: plan.state,
+                    };
+                }
                 return {
                     status: 'appUpdateInstallResult',
-                    action: 'revealedFile',
+                    action: 'openedFile',
                     state: plan.state,
                 };
+            } catch (err) {
+                return {
+                    status: 'appUpdateState',
+                    state: {
+                        ...plan.state,
+                        phase: 'error',
+                        errorCode: 'installFailed',
+                        error: (err instanceof Error ? err.message : String(err)).slice(0, 512),
+                    },
+                };
             }
-            return {
-                status: 'appUpdateInstallResult',
-                action: 'openedFile',
-                state: plan.state,
-            };
-        } catch (err) {
-            return {
-                status: 'appUpdateState',
-                state: {
-                    ...plan.state,
-                    phase: 'error',
-                    errorCode: 'installFailed',
-                    error: (err instanceof Error ? err.message : String(err)).slice(0, 512),
-                },
-            };
+        } finally {
+            appUpdateInstallInFlight = null;
+            releaseInstallGuard?.();
         }
     });
 
@@ -1329,12 +1354,33 @@ if (!app.requestSingleInstanceLock()) {
         activeSubsessionThreads.clear();
         syncKeepAwake();
         void Promise.all([
+            appUpdateInstallInFlight?.catch(() => undefined),
             browserHost?.shutdown().catch(() => undefined),
             service.close(),
         ]).finally(() => {
             stopped = true;
             app.quit();
         });
+    });
+    app.on('quit', () => {
+        if (!pendingAppImageRelaunch) return;
+        const execTarget = pendingAppImageRelaunch;
+        pendingAppImageRelaunch = null;
+        try {
+            app.releaseSingleInstanceLock();
+            const child = spawn(execTarget, [], {
+                cwd: app.getPath('home'),
+                env: buildCleanAppImageRelaunchEnv(process.env),
+                detached: true,
+                stdio: 'ignore',
+            });
+            child.on('error', (err) => {
+                console.error('[updater] Failed to relaunch swapped AppImage:', err.message);
+            });
+            child.unref();
+        } catch (err) {
+            console.error('[updater] Failed to schedule AppImage relaunch:', err instanceof Error ? err.message : String(err));
+        }
     });
     void app.whenReady().then(() => {
         if (process.platform === 'darwin') {

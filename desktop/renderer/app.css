@@ -9543,6 +9543,319 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   cursor: not-allowed;
 }
 
+.xratu-update-rail-btn {
+  border-radius: 999px;
+}
+
+.xratu-update-rail-btn:disabled {
+  opacity: 0.92;
+  cursor: default;
+}
+
+.xratu-update-rail-btn.is-available,
+.xratu-update-rail-btn.is-ready,
+.xratu-update-rail-btn.is-downloading,
+.xratu-update-rail-btn.is-installing {
+  color: var(--surface-accent);
+}
+
+.xratu-update-rail-btn.is-available:hover:not(:disabled),
+.xratu-update-rail-btn.is-ready:hover:not(:disabled),
+.xratu-update-rail-btn.is-downloading:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--surface-accent) 14%, transparent);
+  color: var(--surface-accent);
+}
+
+.xratu-update-rail-btn.is-up-to-date {
+  color: var(--vscode-testing-iconPassed, #22c55e);
+}
+
+.xratu-update-rail-btn.is-error {
+  color: var(--vscode-editorWarning-foreground, #f59e0b);
+}
+
+.xratu-update-rail-btn .desktop-footer-dot.is-error {
+  background: var(--vscode-editorWarning-foreground, #f59e0b);
+}
+
+.xratu-update-icon-stage {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.xratu-update-icon-motion {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.xratu-sidebar-rail-btn svg.xratu-update-ring {
+  position: absolute;
+  inset: 0;
+  inline-size: 32px;
+  block-size: 32px;
+  pointer-events: none;
+  transform: rotate(-90deg);
+}
+
+.xratu-update-ring-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--page-ink) 12%, transparent);
+  stroke-width: 2;
+}
+
+.xratu-update-ring-arc {
+  fill: none;
+  stroke: var(--surface-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 180ms ease-out;
+}
+
+.xratu-update-ring.is-indeterminate {
+  animation: xratu-update-ring-spin 1.15s linear infinite;
+}
+
+.xratu-update-ring.is-ready .xratu-update-ring-arc {
+  animation: xratu-update-ready-pulse 2.4s ease-in-out infinite;
+}
+
+.xratu-update-spin {
+  animation: xratu-update-icon-spin 0.9s linear infinite;
+}
+
+.xratu-update-nudge {
+  animation: xratu-update-float 2.6s ease-in-out infinite;
+}
+
+.xratu-update-download-pulse {
+  animation: xratu-update-download-bob 1.4s ease-in-out infinite;
+}
+
+.xratu-update-verify-pulse {
+  animation: xratu-update-ready-pulse 1.2s ease-in-out infinite;
+}
+
+.xratu-update-ready-icon {
+  animation: xratu-update-ready-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes xratu-update-icon-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes xratu-update-ring-spin {
+  from { transform: rotate(-90deg); }
+  to { transform: rotate(270deg); }
+}
+
+@keyframes xratu-update-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+
+@keyframes xratu-update-download-bob {
+  0%, 100% { transform: translateY(-1px); opacity: 0.9; }
+  50% { transform: translateY(1.5px); opacity: 1; }
+}
+
+@keyframes xratu-update-ready-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+
+/* 500ms hover side changelog popover */
+.xratu-update-popover {
+  position: fixed;
+  z-index: 520;
+  inline-size: min(340px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--page-line) 125%, transparent);
+  background: color-mix(in srgb, var(--desktop-floating) 94%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28), 0 1px 0 color-mix(in srgb, var(--page-ink) 6%, transparent) inset;
+  color: var(--page-ink);
+}
+
+.xratu-update-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.xratu-update-popover-versions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.xratu-update-popover-current {
+  color: var(--page-muted);
+  font-weight: 500;
+}
+
+.xratu-update-popover-arrow {
+  color: var(--page-muted);
+  opacity: 0.7;
+}
+
+.xratu-update-popover-next {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-accent) 16%, transparent);
+  color: var(--surface-accent);
+}
+
+.xratu-update-popover-verified {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--vscode-testing-iconPassed, #22c55e);
+  font-weight: 500;
+}
+
+.xratu-update-popover-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--page-muted);
+  line-height: 1.45;
+}
+
+.xratu-update-popover-status.is-error {
+  color: var(--vscode-editorWarning-foreground, #f59e0b);
+}
+
+.xratu-update-popover-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.xratu-update-popover-bar {
+  block-size: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--page-ink) 10%, transparent);
+  overflow: hidden;
+}
+
+.xratu-update-popover-bar-fill {
+  block-size: 100%;
+  border-radius: 999px;
+  background: var(--surface-accent);
+  transition: inline-size 160ms ease-out;
+}
+
+.xratu-update-popover-bytes {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--page-muted);
+}
+
+.xratu-update-popover-bytes > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xratu-update-changelog-scroll {
+  max-block-size: min(260px, 44vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--page-line) 85%, transparent);
+  background: color-mix(in srgb, var(--page-ink) 3%, transparent);
+}
+
+.xratu-update-changelog-md {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--page-ink);
+}
+
+.xratu-update-changelog-md h1,
+.xratu-update-changelog-md h2,
+.xratu-update-changelog-md h3,
+.xratu-update-changelog-md h4 {
+  margin-block: 8px 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.xratu-update-changelog-md h1:first-child,
+.xratu-update-changelog-md h2:first-child,
+.xratu-update-changelog-md h3:first-child {
+  margin-block-start: 0;
+}
+
+.xratu-update-changelog-md p {
+  margin-block: 0 6px;
+}
+
+.xratu-update-changelog-md p:last-child,
+.xratu-update-changelog-md ul:last-child,
+.xratu-update-changelog-md ol:last-child {
+  margin-block-end: 0;
+}
+
+.xratu-update-changelog-md ul,
+.xratu-update-changelog-md ol {
+  margin-block: 0 6px;
+  padding-inline-start: 16px;
+}
+
+.xratu-update-changelog-md li {
+  margin-block: 2px;
+}
+
+.xratu-update-changelog-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--page-muted);
+  line-height: 1.5;
+}
+
+.xratu-update-popover-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-block-start: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .xratu-update-ring.is-indeterminate,
+  .xratu-update-ring.is-ready .xratu-update-ring-arc,
+  .xratu-update-spin,
+  .xratu-update-nudge,
+  .xratu-update-download-pulse,
+  .xratu-update-verify-pulse,
+  .xratu-update-ready-icon {
+    animation: none;
+  }
+}
+
 .xratu-sidebar-rail-btn[data-tooltip]:hover::after {
   content: attr(data-tooltip);
   position: absolute;
@@ -11242,7 +11555,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 /* Unified Icon Scale + Saved Provider Breathing Room */
-.xratu-sidebar-rail-btn svg {
+.xratu-sidebar-rail-btn svg:not(.xratu-update-ring) {
   inline-size: var(--xratu-icon-md);
   block-size: var(--xratu-icon-md);
 }

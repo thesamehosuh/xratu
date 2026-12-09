@@ -1,5 +1,5 @@
 import {
-    ArrowLeft, ArrowRight, ArrowUpCircle, Blocks, Clock, GitBranch, GitCompareArrows,
+    ArrowLeft, ArrowRight, Blocks, Clock, GitBranch, GitCompareArrows,
     Globe, HardDrive, KeyRound, Keyboard, MessageSquare, Palette, Plug, Search, Shield,
     SlidersHorizontal, Terminal, Trash2, Webhook, Wifi, X,
 } from 'lucide-react';
@@ -8,6 +8,7 @@ import type { DesktopAppearance } from '../../desktop/shared/appearance';
 import type { ErrorCode, Locale, ProjectedProject, Snapshot } from '../../desktop/shared/contracts';
 import { defaultEngineConfig, type EngineConfig } from '../../desktop/shared/orchestration-contracts';
 import type { BuiltInProxyStatus } from '../../desktop/shared/network';
+import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
 import {
     defaultDesktopPrefs, defaultResilienceConfig,
     type DesktopPrefs, type ResilienceConfig,
@@ -16,6 +17,7 @@ import { strings } from '../../desktop/shared/strings';
 import { XRATU_APP_VERSION } from '../../desktop/shared/version';
 import { DesktopApiSettings } from './DesktopApiSettings';
 import { DesktopAppearanceSettings } from './DesktopAppearanceSettings';
+import { AppUpdateInlineAction } from './components/AppUpdateButton';
 import { Dropdown } from './components/Dropdown';
 import { SettingsEmptyState, SettingsRow, SettingsSwitch } from './components/SettingsControls';
 import { SidePanel } from './components/SidePanel';
@@ -57,11 +59,11 @@ function normalizeSearch(value: string): string {
     return value.toLocaleLowerCase().replace(/\u064a/g, 'ی').replace(/\u0643/g, 'ک');
 }
 
-function EmbeddedDataSection({ language, onToast, onOpenUpdates, updateAvailable }: {
+function EmbeddedDataSection({ language, onToast, onOpenUpdates, appUpdateState }: {
     language: Locale;
     onToast?: (msg: string) => void;
     onOpenUpdates?: () => void;
-    updateAvailable?: boolean;
+    appUpdateState?: AppUpdateState;
 }) {
     const labels = strings[language];
     const [busy, setBusy] = useState(false);
@@ -105,18 +107,15 @@ function EmbeddedDataSection({ language, onToast, onOpenUpdates, updateAvailable
                         title={labels.maintenanceVersionLabel}
                         control={<span className="desktop-eco-pill" dir="ltr">Xratu {XRATU_APP_VERSION}</span>}
                     />
-                    {onOpenUpdates && (
+                    {onOpenUpdates && appUpdateState && (
                         <SettingsRow
                             title={labels.checkForUpdates}
                             control={(
-                                <button
-                                    type="button"
-                                    className="settings-ghost-action"
-                                    onClick={onOpenUpdates}
-                                >
-                                    <ArrowUpCircle size={13} />
-                                    <span>{updateAvailable ? labels.updatesUpdateBadge : labels.updatesCheckBtn}</span>
-                                </button>
+                                <AppUpdateInlineAction
+                                    language={language}
+                                    state={appUpdateState}
+                                    onAction={onOpenUpdates}
+                                />
                             )}
                         />
                     )}
@@ -151,7 +150,7 @@ export function DesktopSettingsModal({
     onOpenProject,
     onOpenWorkspace,
     onOpenUpdates,
-    updateAvailable,
+    appUpdateState,
     onNotify,
 }: {
     initialSection?: DesktopSettingsSection;
@@ -178,7 +177,7 @@ export function DesktopSettingsModal({
     onOpenProject: () => void;
     onOpenWorkspace?: () => void;
     onOpenUpdates?: () => void;
-    updateAvailable?: boolean;
+    appUpdateState?: AppUpdateState;
     onNotify?: (message: string, tone?: 'success' | 'error') => void;
 }) {
     const labels = strings[language];
@@ -791,7 +790,7 @@ export function DesktopSettingsModal({
                             language={language}
                             onToast={onNotify}
                             onOpenUpdates={onOpenUpdates}
-                            updateAvailable={updateAvailable}
+                            appUpdateState={appUpdateState}
                         />
                     )}
                 </div>

@@ -1,5 +1,5 @@
 import {
-    ArrowLeft, ArrowRight, ArrowUpCircle, BarChart2, Blocks, Bot, CalendarClock, Check,
+    ArrowLeft, ArrowRight, BarChart2, Blocks, Bot, CalendarClock, Check,
     CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, Download, FilterX, Folder, FolderPlus,
     GitFork, GitPullRequest, Globe, Home, MessageSquare, MoreHorizontal,
     Pencil, Pin, Plus, Search, Settings, SquarePen, Trash2, Undo2, X,
@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom';
 import type { ErrorCode, Locale, ProjectedProject } from '../../desktop/shared/contracts';
 import type { ThreadOrganizeAction } from '../../desktop/shared/orchestration-contracts';
 import type { ThreadSummary } from '../../desktop/shared/thread-contracts';
+import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
 import { strings } from '../../desktop/shared/strings';
 import { useContextMenu, type ContextMenuEntry } from './DesktopContextMenu';
 import type { DesktopSettingsSection } from './DesktopSettingsModal';
@@ -16,6 +17,7 @@ import { projectMonogram } from './desktopProjectIdentity';
 import { compareSettledThreads, reorderSidebarThreads, type SidebarDropTarget } from './desktopSidebarOrder';
 import { formatDuration, formatFullTimestamp } from './datetime';
 import { getLocale, t } from './i18n';
+import { AppUpdateButton } from './components/AppUpdateButton';
 import { NavigationResize } from './components/NavigationResize';
 import { ProviderIcon } from './components/ProviderIcon';
 import { SettingsSegmented } from './components/SettingsControls';
@@ -201,7 +203,7 @@ interface DesktopSidebarProps {
     onOpenPullRequests?: () => void;
     onOpenDownloads?: () => void;
     onCheckUpdates?: () => void;
-    updateAvailable?: boolean;
+    appUpdateState?: AppUpdateState;
     prCount?: number;
     downloadCount?: number;
     activeDownloads?: boolean;
@@ -220,7 +222,7 @@ export function DesktopSidebar({
     language, working, error, threadChangeSeq,
     onClose, onOpenFolder, onOpenScratch, onOpenAddProject, onSelectProject, onRemoveProject,
     onSelectThread, onNewThread, onRenameThread, onDeleteThread, onForkThread, onOrganizeThread,
-    onOpenSettings, onOpenSettingsSection, onOpenUsage, onOpenPullRequests, onOpenDownloads, onCheckUpdates, updateAvailable = false, prCount = 0, downloadCount = 0,
+    onOpenSettings, onOpenSettingsSection, onOpenUsage, onOpenPullRequests, onOpenDownloads, onCheckUpdates, appUpdateState, prCount = 0, downloadCount = 0,
     activeDownloads = false, canGoBack = false, canGoForward = false,
     onGoBack, onGoForward, confirmDeleteThread = true, savedDrafts = [], onRememberLegacySession,
 }: DesktopSidebarProps) {
@@ -1185,17 +1187,15 @@ export function DesktopSidebar({
                     </div>
 
                     <div className="xratu-sidebar-rail-bottom">
-                        {onCheckUpdates && (
-                            <button
-                                type="button"
-                                className={`xratu-sidebar-rail-btn${updateAvailable ? ' has-badge' : ''}`}
-                                aria-label={updateAvailable ? `${labels.checkForUpdates} (${labels.updatesUpdateBadge})` : labels.checkForUpdates}
-                                data-tooltip={updateAvailable ? labels.updatesUpdateBadge : labels.checkForUpdates}
-                                onClick={onCheckUpdates}
-                            >
-                                <ArrowUpCircle size={15} />
-                                {updateAvailable && <span className="desktop-footer-dot is-accent" aria-hidden="true" />}
-                            </button>
+                        {onCheckUpdates && appUpdateState && (
+                            <AppUpdateButton
+                                language={language}
+                                state={appUpdateState}
+                                onAction={onCheckUpdates}
+                                onOpenNetworkSettings={onOpenSettingsSection
+                                    ? () => onOpenSettingsSection('network')
+                                    : undefined}
+                            />
                         )}
                         <button
                             type="button"

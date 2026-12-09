@@ -22,6 +22,8 @@ import { strings } from '../../desktop/shared/strings';
 import { ProviderIcon } from '../src/components/ProviderIcon';
 import { usageProviderIdentity } from '../../packages/engine/src/providerIdentity';
 import { ComposerProxyPill } from '../src/components/ComposerProxyPill';
+import { AppUpdateButton, extractChangelogSummary, formatUpdatePercent, updateButtonTooltip } from '../src/components/AppUpdateButton';
+import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
 import { defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
 
 test('Native usage provider IDs and legacy hosts render bundled logos', () => {
@@ -47,6 +49,74 @@ test('Native usage provider IDs and legacy hosts render bundled logos', () => {
         else renderedById.set(expectedId, html);
     }
     assert.equal(new Set(renderedById.values()).size, renderedById.size, 'Distinct providers must render distinct icon assets');
+});
+
+test('AppUpdateButton transitions across scanning, update, circular progress, and restart states without a modal', () => {
+    const base: AppUpdateState = {
+        currentVersion: '0.1.0',
+        phase: 'idle',
+        downloadedBytes: 0,
+    };
+
+    const checkingHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'en',
+        state: { ...base, phase: 'checking' },
+        onAction: () => undefined,
+    }));
+    assert.match(checkingHtml, /xratu-update-spin/);
+    assert.match(checkingHtml, /xratu-update-ring is-indeterminate/);
+
+    const availableState: AppUpdateState = {
+        ...base,
+        phase: 'available',
+        latestVersion: '0.1.2',
+        tag: 'v0.1.2',
+        notes: '**v0.1.2** · 2 changes\n\n### Fixes\n- Fixed AppImage relaunch.\n\n<details>\n<summary>Full changelog</summary>\nraw\n</details>',
+    };
+    const availableHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'en',
+        state: availableState,
+        onAction: () => undefined,
+    }));
+    assert.match(availableHtml, /is-available/);
+    assert.match(availableHtml, /Update to v0\.1\.2/);
+
+    const downloadingState: AppUpdateState = {
+        ...availableState,
+        phase: 'downloading',
+        downloadedBytes: 50,
+        totalBytes: 100,
+    };
+    assert.equal(formatUpdatePercent(downloadingState), 50);
+    const downloadingHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'en',
+        state: downloadingState,
+        onAction: () => undefined,
+    }));
+    assert.match(downloadingHtml, /xratu-update-ring-arc/);
+    assert.doesNotMatch(downloadingHtml, /xratu-update-ring is-indeterminate/);
+    assert.match(updateButtonTooltip(downloadingState, 'en'), /50%/);
+
+    const readyState: AppUpdateState = {
+        ...availableState,
+        phase: 'ready',
+        downloadedBytes: 100,
+        totalBytes: 100,
+        verified: true,
+        canAutoInstall: true,
+    };
+    const readyHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'fa',
+        state: readyState,
+        onAction: () => undefined,
+    }));
+    assert.match(readyHtml, /is-ready/);
+    assert.match(readyHtml, /xratu-update-ring is-ready/);
+    assert.match(updateButtonTooltip(readyState, 'fa'), /v0\.1\.2/);
+
+    const trimmed = extractChangelogSummary(availableState.notes);
+    assert.match(trimmed, /Fixed AppImage relaunch/);
+    assert.doesNotMatch(trimmed, /<details>/);
 });
 
 test('Missing selected proxy nodes show a localized recovery label instead of internal IDs', () => {

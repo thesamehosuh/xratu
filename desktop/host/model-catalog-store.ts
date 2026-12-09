@@ -232,7 +232,7 @@ export class ModelCatalogStore {
                 this.modelsDev = fetched;
                 this.modelsDevFetchedAt = this.nowFn();
                 this.modelsDevNextAttemptAt = 0;
-                void this.persistModelsDev();
+                await this.persistModelsDev();
                 return fetched;
             } catch {
                 this.modelsDevNextAttemptAt = this.nowFn() + MODELS_DEV_RETRY_MS;
