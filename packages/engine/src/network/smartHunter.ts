@@ -492,7 +492,7 @@ export class ProxyReputationStore {
         nodeId: string,
         model?: string | null,
         now = Date.now(),
-    ): { status: OpenCodeNodeStatus; cooldownUntil?: number } {
+    ): { status: OpenCodeNodeStatus; cooldownUntil?: number; lastTestedAt?: number } {
         const rec = this.entries.get(nodeId);
         if (!rec) return { status: 'unknown' };
         if (model) {
@@ -503,13 +503,21 @@ export class ProxyReputationStore {
             if ((entry.status === 'rate_limited' || entry.status === 'geo_blocked' || entry.status === 'dead') && !activeCooldown) {
                 return { status: 'unknown' };
             }
-            return { status: entry.status, ...(activeCooldown ? { cooldownUntil: activeCooldown } : {}) };
+            return {
+                status: entry.status,
+                ...(activeCooldown ? { cooldownUntil: activeCooldown } : {}),
+                ...(typeof entry.lastTestedAt === 'number' ? { lastTestedAt: entry.lastTestedAt } : {}),
+            };
         }
         const activeCooldown = rec.opencodeCooldownUntil && rec.opencodeCooldownUntil > now ? rec.opencodeCooldownUntil : undefined;
         if ((rec.opencodeStatus === 'rate_limited' || rec.opencodeStatus === 'geo_blocked' || rec.opencodeStatus === 'dead') && !activeCooldown) {
             return { status: 'unknown' };
         }
-        return { status: rec.opencodeStatus, ...(activeCooldown ? { cooldownUntil: activeCooldown } : {}) };
+        return {
+            status: rec.opencodeStatus,
+            ...(activeCooldown ? { cooldownUntil: activeCooldown } : {}),
+            ...(typeof rec.lastTestedAt === 'number' ? { lastTestedAt: rec.lastTestedAt } : {}),
+        };
     }
 
     recordLatency(nodeId: string, serverHost: string, latencyMs: number | null, now = Date.now()): void {

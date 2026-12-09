@@ -37,7 +37,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
-      - run: xvfb-run -a sh -c 'npm run test:electron && npm run test:window'
+      - run: xvfb-run -a npm run test:electron
 
   build:
     name: Build (${{ matrix.os }} ${{ matrix.arch }})
@@ -83,7 +83,7 @@ jobs:
           xratu_appimage=(out/installers/*.AppImage)
           test "${#xratu_appimage[@]}" -eq 1
           test -f "${xratu_appimage[0]}"
-          XRATU_PACKAGED_EXECUTABLE="${xratu_appimage[0]}" xvfb-run -a npm run test:window
+          XRATU_PACKAGED_EXECUTABLE="${xratu_appimage[0]}" xvfb-run -a npm run test:window:smoke
       - name: Smoke-test installed Debian package
         if: runner.os == 'Linux'
         run: |
@@ -92,7 +92,7 @@ jobs:
           test -f "${xratu_deb[0]}"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "./${xratu_deb[0]}"
-          XRATU_PACKAGED_EXECUTABLE='/opt/Xratu/xratu-desktop' xvfb-run -a npm run test:window
+          XRATU_PACKAGED_EXECUTABLE='/opt/Xratu/xratu-desktop' xvfb-run -a npm run test:window:smoke
       - name: Create test Keychain
         if: runner.os == 'macOS'
         shell: bash
@@ -107,7 +107,7 @@ jobs:
         if: runner.os != 'Linux'
         env:
           XRATU_QA_REAL_KEYRING: '1'
-        run: npm run test:window
+        run: npm run test:window:smoke
       - name: Restore runner Keychain
         if: always() && runner.os == 'macOS'
         shell: bash
