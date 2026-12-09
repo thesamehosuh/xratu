@@ -827,6 +827,7 @@ test('provider connection keeps the draft through key rejection and service rest
 
         const pid = await servicePid(app);
         await app.evaluate((_electron, service) => process.kill(service), pid);
+        await page.locator('.desktop-toast[role="alert"]').getByText(/service disconnected/).waitFor();
         await page.reload();
         await thread.getByText('Authenticated reply.', { exact: true }).waitFor();
         await prompt.fill('A draft after service restart');
