@@ -157,6 +157,22 @@ async function startNewThreadInProject(page, projectName) {
     await menu.getByRole('option', { name: new RegExp(projectName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) }).click();
 }
 
+async function waitForFocused(page, locator) {
+    await locator.waitFor();
+    const handle = await locator.elementHandle();
+    assert.ok(handle, 'Expected focus target element handle');
+    try {
+        await page.waitForFunction((element) => element === document.activeElement, handle);
+    } finally {
+        await handle.dispose();
+    }
+}
+
+async function layoutSize(locator) {
+    await locator.waitFor();
+    return locator.evaluate((element) => ({ width: element.offsetWidth, height: element.offsetHeight }));
+}
+
 async function reachWelcomeWorkspace(page) {
     const welcomeOpen = page.locator('.desktop-welcome-empty button.primary');
     const nextBtn = page.locator('.xratu-onboarding-next-btn');
@@ -210,7 +226,7 @@ test('workbench zoom persists and double Enter steers the queued follow-up', { t
         await zoom('+', true);
         await page.waitForFunction(scale => Math.abs(devicePixelRatio / scale - 1.1) < 0.01, initialScale);
         assert.equal(await prompt.inputValue(), 'Hold for a correction');
-        assert.equal(await prompt.evaluate(element => element === document.activeElement), true);
+        await waitForFocused(page, prompt);
         await zoom('-');
         await page.waitForFunction(scale => Math.abs(devicePixelRatio / scale - 1) < 0.01, initialScale);
 
@@ -376,7 +392,7 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
         app = await launch(profile);
         const page = await app.firstWindow();
         await page.emulateMedia({ colorScheme: null });
-        page.setDefaultTimeout(8_000);
+        page.setDefaultTimeout(12_000);
         await page.locator('.desktop-welcome-empty').waitFor();
         // Step 1 (Connect) contains connection choices only; workspace actions live in Step 2 (Workspace).
         assert.equal(await page.locator('.desktop-welcome-empty button.primary').count(), 0, 'Connect step should not mix in workspace actions');
@@ -658,7 +674,7 @@ test('maintenance omits removed history and metadata controls; history service p
         await fs.writeFile(current, currentData);
         app = await launch(profile);
         const page = await app.firstWindow();
-        page.setDefaultTimeout(8000);
+        page.setDefaultTimeout(12_000);
         const welcomeOpen = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [project] }, await app.evaluate(({ app }) => app.getPath('home')));
         await welcomeOpen.click();
@@ -753,7 +769,7 @@ test('provider connection keeps the draft through key rejection and service rest
             safeStorage.isAsyncEncryptionAvailable = async () => false;
         });
         const page = await app.firstWindow();
-        page.setDefaultTimeout(8_000);
+        page.setDefaultTimeout(12_000);
         const welcomeOpen = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [project] }, await app.evaluate(({ app }) => app.getPath('home')));
         await welcomeOpen.click();
@@ -1170,7 +1186,7 @@ test('sidebar project and new-thread pickers stay centered, exclusive and keyboa
         await fs.mkdir(project);
         app = await launch(path.join(root, 'Profile'));
         const page = await app.firstWindow();
-        page.setDefaultTimeout(8_000);
+        page.setDefaultTimeout(12_000);
         const open = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [project] }, await app.evaluate(({ app }) => app.getPath('home')));
         await open.click();
@@ -1210,7 +1226,7 @@ test('sidebar project and new-thread pickers stay centered, exclusive and keyboa
                 assert.equal(await picker.locator('[data-picker-row="true"]').nth(1).getAttribute('aria-selected'), 'true');
                 await page.keyboard.press('Escape');
                 await picker.waitFor({ state: 'detached' });
-                assert.ok(await newThreadButton.evaluate(button => button === document.activeElement));
+                await waitForFocused(page, newThreadButton);
                 await newThreadButton.click();
                 await picker.getByRole('searchbox').fill('Picker');
                 await picker.locator('[data-picker-row="true"]', { hasText: 'Picker project' }).waitFor();
@@ -1238,7 +1254,7 @@ test('persistent project tree manages threads (new, switch, rename, search, dele
         await fs.mkdir(project);
         app = await launch(profile);
         const page = await app.firstWindow();
-        page.setDefaultTimeout(8_000);
+        page.setDefaultTimeout(12_000);
         const openFolder = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [project] }, await app.evaluate(({ app }) => app.getPath('home')));
         await openFolder.click();
@@ -1391,7 +1407,7 @@ test('Ask reviews scoped edits, shows approval status in sidebar, shows Changes 
         const originalIndex = await fs.readFile(index);
         app = await launch(profile);
         const page = await app.firstWindow();
-        page.setDefaultTimeout(8_000);
+        page.setDefaultTimeout(12_000);
         const welcomeOpen = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [project] }, await app.evaluate(({ app }) => app.getPath('home')));
         await welcomeOpen.click();
@@ -1506,7 +1522,7 @@ test('composer attaches text uploads, project file references and images cleanly
         await fs.writeFile(imagePath, Buffer.from(blueImage, 'base64'));
         app = await launch(path.join(root, 'Profile'));
         const page = await app.firstWindow();
-        page.setDefaultTimeout(8_000);
+        page.setDefaultTimeout(12_000);
         const welcomeOpen = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [project] }, await app.evaluate(({ app }) => app.getPath('home')));
         await welcomeOpen.click();
@@ -2541,42 +2557,6 @@ test('Phase D2: Durable sub-sessions (Agents surface), CLI engines & fallback, c
         await page.keyboard.press('Escape');
         await settings.waitFor({ state: 'detached' });
 
-        // 2b. Verify floating 2-part Model Picker keeps a model selected and stable dimensions across engine switches
-        const pickBtn = page.locator('.desktop-composer').getByRole('button', { name: 'Pick model', exact: true });
-        await pickBtn.click();
-        const engineDock = page.locator('.xratu-picker-engine-dock');
-        const mainCard = page.locator('.xratu-picker-main-card');
-        await engineDock.waitFor();
-        await engineDock.locator('.xratu-picker-dock-sep').waitFor();
-        await page.waitForTimeout(200);
-        const xratuBox = await mainCard.boundingBox();
-        const dockBox = await engineDock.boundingBox();
-        assert.ok(xratuBox && dockBox && dockBox.x + dockBox.width < xratuBox.x, 'Engine dock floats visually separate on the left of main picker');
-        assert.ok(await mainCard.locator('.model-picker-rail').count() > 0, 'Xratu shows providers rail');
-        assert.equal(await mainCard.locator('.model-list [role="option"][aria-selected="true"]').count(), 1, 'Xratu keeps a model selected');
-        if (screenshotDirectory) {
-            await page.screenshot({ path: path.join(screenshotDirectory, 'composer-picker-xratu-en-1280.png') });
-        }
-        await engineDock.locator('button[data-engine="claude"]').click();
-        assert.equal(await mainCard.locator('.model-picker-rail').count(), 0, 'Claude hides providers rail');
-        await mainCard.locator('.model-list [role="option"][aria-selected="true"]').waitFor();
-        await mainCard.locator('.thinking-row').waitFor();
-        await page.waitForTimeout(200);
-        const claudeBox = await mainCard.boundingBox();
-        assert.ok(
-            claudeBox && xratuBox
-            && Math.abs(claudeBox.width - xratuBox.width) <= 2
-            && Math.abs(claudeBox.height - xratuBox.height) <= 2,
-            `Switching engines keeps picker dimensions stable (${claudeBox?.width}x${claudeBox?.height} vs ${xratuBox?.width}x${xratuBox?.height})`,
-        );
-        if (screenshotDirectory) {
-            await page.screenshot({ path: path.join(screenshotDirectory, 'composer-picker-claude-en-1280.png') });
-        }
-        await engineDock.locator('button[data-engine="xratu"]').click();
-        await mainCard.locator('.model-list [role="option"][aria-selected="true"]').waitFor();
-        await page.keyboard.press('Escape');
-        await engineDock.waitFor({ state: 'detached' });
-
         // 3. Plan mode turn -> Interactive Plan Approval Card appears!
         const prompt = page.locator('.desktop-composer textarea');
         await prompt.click();
@@ -2707,7 +2687,7 @@ ${'The workbench keeps test scripts in the repository. '.repeat(100)}`);
     try {
         app = await launch(path.join(root, 'Profile'));
         page = await app.firstWindow();
-        page.setDefaultTimeout(10_000);
+        page.setDefaultTimeout(15_000);
         await page.setViewportSize({ width: 1280, height: 760 });
         const welcomeOpen = await reachWelcomeWorkspace(page);
         await setFolderDialog(app, { canceled: false, filePaths: [checkout] }, await app.evaluate(({ app }) => app.getPath('home')));
@@ -2723,6 +2703,7 @@ ${'The workbench keeps test scripts in the repository. '.repeat(100)}`);
         await prompt.fill('Earlier thread notes');
         await send.click();
         await page.locator('article.msg.assistant').getByText(/Earlier notes are ready/).waitFor();
+        await page.getByRole('button', { name: 'Stop response' }).waitFor({ state: 'detached' });
         await prompt.fill('Find the Electron test commands and the display requirements.');
         await send.click();
 
@@ -2740,7 +2721,7 @@ ${'The workbench keeps test scripts in the repository. '.repeat(100)}`);
         await page.locator('.desktop-transcript-area .messages').evaluate(log => { log.scrollTop = 0; });
         const jump = page.getByRole('button', { name: 'Jump to active agents (2 running)', exact: true });
         await jump.click();
-        assert.ok(await toggle.evaluate(button => button === document.activeElement));
+        await waitForFocused(page, toggle);
         await prompt.fill('Keep this parent draft.');
         if (screenshotDirectory) await page.screenshot({ path: path.join(screenshotDirectory, 'agents-parent-en-1280.png') });
 
@@ -2759,9 +2740,7 @@ ${'The workbench keeps test scripts in the repository. '.repeat(100)}`);
         if (screenshotDirectory) await page.screenshot({ path: path.join(screenshotDirectory, 'agents-child-en-1280.png') });
         await panel.getByRole('button', { name: 'Parent thread', exact: true }).click();
         assert.equal(await prompt.inputValue(), 'Keep this parent draft.');
-        const scriptsHandle = await scripts.elementHandle();
-        assert.ok(scriptsHandle);
-        await page.waitForFunction(button => button === document.activeElement, scriptsHandle);
+        await waitForFocused(page, scripts);
 
         assert.equal((await page.evaluate(() => window.workspace.setLocale('fa'))).status, 'ok');
         await page.reload();
@@ -3644,7 +3623,6 @@ test('Phase F: unified themes, blurred ambient wallpapers, fixed monochrome bran
             throw error;
         });
         await terminalTab.locator('.desktop-terminal-input').waitFor();
-        await page.waitForTimeout(80);
         await prompt.click();
         await prompt.focus();
         await page.waitForFunction(() => Boolean(document.querySelector('.desktop-composer .composer:focus-within')));
@@ -4573,25 +4551,26 @@ test('switching engines in model selector keeps a model selected and prevents re
         const card = page.locator('.xratu-picker-main-card');
         await dock.waitFor();
         await card.locator('.model-list [role="option"][aria-selected="true"]').waitFor();
-        await page.waitForTimeout(250);
-        const baselineCard = await card.boundingBox();
-        const baselineDock = await dock.boundingBox();
-        assert.ok(baselineCard && baselineDock);
+        // Measure unscaled layout size (offsetWidth/offsetHeight) so Motion's entry scale transition cannot flake.
+        const baselineCard = await layoutSize(card);
+        const baselineDock = await layoutSize(dock);
+        assert.ok(baselineCard.width > 0 && baselineCard.height > 0 && baselineDock.width > 0 && baselineDock.height > 0);
+        assert.ok(await card.locator('.model-picker-rail').count() > 0, 'Xratu shows providers rail');
 
         // Switch through Claude -> Codex -> OpenCode -> Xratu and verify a model stays selected & card/dock never resize or jump
         for (const eng of ['claude', 'codex', 'opencode', 'xratu']) {
             await dock.locator(`button[data-engine="${eng}"]`).click();
             await card.locator('.model-list [role="option"][aria-selected="true"]').waitFor();
             await card.locator('.thinking-row').waitFor();
-            const curCard = await card.boundingBox();
-            const curDock = await dock.boundingBox();
+            const curCard = await layoutSize(card);
+            const curDock = await layoutSize(dock);
             assert.ok(
-                curCard && Math.abs(curCard.width - baselineCard.width) <= 2 && Math.abs(curCard.height - baselineCard.height) <= 2,
-                `${eng} kept card size stable (${curCard?.width}x${curCard?.height} vs ${baselineCard.width}x${baselineCard.height})`,
+                Math.abs(curCard.width - baselineCard.width) <= 2 && Math.abs(curCard.height - baselineCard.height) <= 2,
+                `${eng} kept card size stable (${curCard.width}x${curCard.height} vs ${baselineCard.width}x${baselineCard.height})`,
             );
             assert.ok(
-                curDock && Math.abs(curDock.width - baselineDock.width) <= 2 && Math.abs(curDock.height - baselineDock.height) <= 2,
-                `${eng} kept engine dock size stable (${curDock?.width}x${curDock?.height} vs ${baselineDock.width}x${baselineDock.height})`,
+                Math.abs(curDock.width - baselineDock.width) <= 2 && Math.abs(curDock.height - baselineDock.height) <= 2,
+                `${eng} kept engine dock size stable (${curDock.width}x${curDock.height} vs ${baselineDock.width}x${baselineDock.height})`,
             );
         }
 

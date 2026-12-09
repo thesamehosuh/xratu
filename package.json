@@ -38,6 +38,7 @@
     "local-chat": "node packages/engine/out/localChat.js",
     "test:electron": "npm run build && node scripts/run-electron-smoke.cjs",
     "test:window": "node --test desktop/test/window.cjs",
+    "test:window:smoke": "node --test desktop/test/packaged-smoke.cjs",
     "measure:startup": "npm run build -w @xratu/engine && node scripts/measure-startup.cjs"
   },
   "devDependencies": {
