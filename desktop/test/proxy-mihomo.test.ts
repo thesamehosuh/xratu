@@ -14,6 +14,7 @@ import {
     defaultNetworkConfig,
     isAnthropicUnsupportedRegion,
     isClaudeAutoSwitchRoute,
+    normalizeBuiltinProxyConfig,
     resolveClaudeSafeProxyRoute,
     type NetworkConfig,
     type ResolvedBuiltinProxyConfig,
@@ -41,7 +42,12 @@ import {
     setMihomoManager,
     testNetworkRouteNow,
 } from '../host/network-policy';
-import { classifyOpenCodeCliRetryError, Threads } from '../host/threads';
+import {
+    classifyOpenCodeCliRetryError,
+    resolveNativeOpenCodeRouteNode,
+    resolveOpenCodeCliAttemptedNode,
+    Threads,
+} from '../host/threads';
 import { defaultEngineConfig } from '../shared/orchestration-contracts';
 
 function makeMockKeyring(): ProxyKeyringAdapter {
@@ -1796,6 +1802,68 @@ test('Win11 QA proxy regressions: Fake-IP DoH fallback, Marzban info-banner filt
             'rate_limited',
             'an older concurrent turn finishing later must not clear a newer rate-limit failure',
         );
+    } finally {
+        await mgr.shutdown();
+        await fs.rm(tmp, { recursive: true, force: true });
+    }
+});
+
+test('OpenCode route attribution never blames default node on fastest route and attributes inherited direct to DIRECT', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-oc-attr-'));
+    let netCfg: NetworkConfig = {
+        ...defaultNetworkConfig,
+        proxyMode: 'builtin',
+        builtin: {
+            ...defaultBuiltinProxyConfig,
+            opencodeSmartRotation: false,
+            opencodeFreeThreadRoute: 'direct',
+        },
+    };
+    const mgr = new MihomoManager({
+        dataDir: tmp,
+        keyring: makeMockKeyring(),
+        getNetworkConfig: () => netCfg,
+        saveBuiltinConfig: async (next) => {
+            netCfg = { ...netCfg, builtin: next };
+        },
+        getSystemProxy: async () => null,
+        emitEvent: () => undefined,
+    });
+    try {
+        await mgr.addSubscription({ name: 'TwoNodes', source: SAMPLE_TWO_NODES });
+        const [nodeA, nodeB] = mgr.allNodes();
+        assert.ok(nodeA && nodeB && nodeA.id !== nodeB.id);
+        await mgr.selectDefaultNode(nodeA.id);
+        const model = 'opencode/subq-savant-1.4-free';
+        const slug = 'subq-savant-1.4-free';
+
+        // Default node A starts clean; node B (distinct fastest exit) starts unknown.
+        await mgr.recordOpenCodeTurnSuccess(nodeA.id, model, 'seed-clean');
+        assert.equal(mgr.getOpenCodeNodeState(nodeA.id, slug).status, 'clean');
+        assert.equal(mgr.getOpenCodeNodeState(nodeB.id, slug).status, 'unknown');
+
+        // 1. Dynamic `fastest` route with smart rotation off: attempted exit is unknown,
+        // so neither a failure nor a success mutates default node A or node B.
+        const fastestCli = resolveOpenCodeCliAttemptedNode(mgr, 'fastest', false);
+        assert.equal(fastestCli.nodeId, undefined);
+        await mgr.recordOpenCodeTurnFailure(fastestCli.nodeId, model, 'rate_limited', Date.now() + 60_000);
+        assert.equal(mgr.getOpenCodeNodeState(nodeA.id, slug).status, 'clean', 'fastest-route failure must not demote default node A');
+        assert.equal(mgr.getOpenCodeNodeState(nodeB.id, slug).status, 'unknown');
+
+        // Also ensure a fastest-route success cannot mark an unknown default node clean.
+        const freshModel = 'opencode/big-pickle';
+        assert.equal(mgr.getOpenCodeNodeState(nodeA.id, 'big-pickle').status, 'unknown');
+        await mgr.recordOpenCodeTurnSuccess(fastestCli.nodeId, freshModel, 'fastest-ok', Date.now());
+        assert.equal(mgr.getOpenCodeNodeState(nodeA.id, 'big-pickle').status, 'unknown', 'fastest-route success must not mark default node A clean');
+
+        // 2. Native turn inheriting `opencodeFreeThreadRoute: 'direct'` with smart rotation off:
+        // a 429 must be attributed to DIRECT, leaving active proxy node A clean.
+        const inheritedDirect = resolveNativeOpenCodeRouteNode(mgr, 'inherit', normalizeBuiltinProxyConfig(netCfg.builtin));
+        assert.equal(inheritedDirect.effectiveRoute, 'direct');
+        assert.equal(inheritedDirect.nodeId, 'DIRECT');
+        await mgr.recordOpenCodeTurnFailure(inheritedDirect.nodeId, model, 'rate_limited', Date.now() + 60_000);
+        assert.equal(mgr.getOpenCodeNodeState('DIRECT', slug).status, 'rate_limited');
+        assert.equal(mgr.getOpenCodeNodeState(nodeA.id, slug).status, 'clean', 'inherited direct 429 must leave active proxy node A clean');
     } finally {
         await mgr.shutdown();
         await fs.rm(tmp, { recursive: true, force: true });
