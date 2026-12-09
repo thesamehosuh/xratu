@@ -100,10 +100,10 @@ test('packaged boot: preload sandbox, Persian RTL + Vazirmatn font, bundled skil
             window.workspace.loadMcpMarketplace(),
             window.workspace.getAppUpdateState(),
         ]));
-        assert.equal(skillsReply.status, 'skills', JSON.stringify(skillsReply));
+        assert.equal(skillsReply.status, 'skillsState', JSON.stringify(skillsReply));
         assert.ok(skillsReply.skills.length > 0, 'Expected bundled skills in packaged build');
         assert.equal(mcpReply.status, 'mcpMarketplace', JSON.stringify(mcpReply));
-        assert.ok(mcpReply.entries.length > 0, 'Expected curated MCP entries');
+        assert.ok(mcpReply.state.entries.length > 0, 'Expected curated MCP entries');
         assert.equal(updateReply.status, 'appUpdateState', JSON.stringify(updateReply));
         assert.ok(updateReply.state.currentVersion, 'Expected updater state to report app version');
         assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
