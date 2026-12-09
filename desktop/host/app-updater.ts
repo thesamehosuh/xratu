@@ -10,9 +10,9 @@
  * before permitting OS-level handoff in Electron's main process.
  */
 
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { chmod, copyFile, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
@@ -33,7 +33,7 @@ import {
     XRATU_UPDATE_MANIFEST_URL,
 } from '../shared/version';
 import { getProxyDispatcherForUrlAsync } from './network-policy';
-import { renameWithRetry } from './fs-retry';
+import { readFileUtf8WithRetry, renameWithRetry } from './fs-retry';
 
 export const PASSIVE_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 256 * 1024;
@@ -42,6 +42,14 @@ const MAX_REDIRECTS = 6;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CHECK_TIMEOUT_MS = 20_000;
 const PROGRESS_THROTTLE_MS = 120;
+const SAFE_ETAG_PATTERN = /^(?:W\/)?"[\x21\x23-\x7e]{1,256}"$/;
+
+function normalizeEtag(raw: string | null): string | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!SAFE_ETAG_PATTERN.test(trimmed)) return undefined;
+    return trimmed;
+}
 
 const ALLOWED_GITHUB_ASSET_HOSTS = new Set([
     'github.com',
@@ -302,7 +310,7 @@ export class AppUpdater {
         if (this.cacheLoaded) return;
         this.cacheLoaded = true;
         try {
-            const raw = JSON.parse(await readFile(this.cachePath, 'utf8')) as PersistedUpdateCache;
+            const raw = JSON.parse(await readFileUtf8WithRetry(this.cachePath)) as PersistedUpdateCache;
             if (!raw || typeof raw !== 'object') return;
             const parsedManifest = raw.manifest ? updateManifestSchema.safeParse(raw.manifest) : null;
             if (parsedManifest?.success) {
@@ -320,9 +328,15 @@ export class AppUpdater {
     private async persistCache(): Promise<void> {
         try {
             await mkdir(this.updatesRoot, { recursive: true });
-            const tmp = `${this.cachePath}.tmp-${process.pid}`;
+            const tmp = `${this.cachePath}.${process.pid}.${randomUUID()}.tmp`;
+            const safeCache: PersistedUpdateCache = {
+                ...(normalizeEtag(this.cache.etag ?? null) ? { etag: normalizeEtag(this.cache.etag ?? null) } : {}),
+                ...(typeof this.cache.checkedAt === 'number' ? { checkedAt: this.cache.checkedAt } : {}),
+                ...(this.cache.manifest ? { manifest: this.cache.manifest } : {}),
+                ...(this.cache.staged ? { staged: this.cache.staged } : {}),
+            };
             try {
-                await writeFile(tmp, `${JSON.stringify(this.cache, null, 2)}\n`, 'utf8');
+                await writeFile(tmp, `${JSON.stringify(safeCache, null, 2)}\n`, 'utf8');
                 await renameWithRetry(tmp, this.cachePath);
             } finally {
                 await rm(tmp, { force: true }).catch(() => undefined);
@@ -516,7 +530,7 @@ export class AppUpdater {
 
             if (res.status === 304 && this.cache.manifest) {
                 await res.body?.cancel().catch(() => undefined);
-                this.cache.etag = res.headers.get('etag') ?? this.cache.etag;
+                this.cache.etag = normalizeEtag(res.headers.get('etag')) ?? this.cache.etag;
                 this.cache.checkedAt = checkedAt;
                 await this.persistCache();
                 return this.reconcileManifest(this.cache.manifest, checkedAt, true);
@@ -557,7 +571,7 @@ export class AppUpdater {
                 throw err;
             }
 
-            const etag = res.headers.get('etag') ?? undefined;
+            const etag = normalizeEtag(res.headers.get('etag'));
             this.cache = {
                 ...this.cache,
                 etag,

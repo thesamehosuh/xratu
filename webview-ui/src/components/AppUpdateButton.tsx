@@ -314,7 +314,8 @@ export function AppUpdateButton({
                 className={`xratu-sidebar-rail-btn xratu-update-rail-btn${buttonPhaseClass}`}
                 aria-label={tooltip}
                 aria-busy={state.phase === 'checking' || state.phase === 'downloading' || state.phase === 'verifying' || state.phase === 'installing'}
-                aria-expanded={popoverOpen || undefined}
+                aria-haspopup={hasChangelogCard ? 'dialog' : undefined}
+                aria-expanded={hasChangelogCard ? popoverOpen : undefined}
                 data-tooltip={popoverOpen ? undefined : tooltip}
                 data-update-phase={state.phase}
                 disabled={state.phase === 'checking' || state.phase === 'verifying' || state.phase === 'installing'}

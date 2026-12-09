@@ -164,6 +164,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     const payload = Buffer.from('synthetic-xratu-0.2.0-appimage-binary-payload\n'.repeat(1024), 'utf8');
     const goodHash = sha256Hex(payload);
     let manifestHits = 0;
+    let notModifiedHits = 0;
     let serveTampered = false;
     let slowDownload = false;
     let untrustedAssetUrl = false;
@@ -183,6 +184,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
             manifestHits += 1;
             const etag = '"v0.2.0-etag"';
             if (req.headers['if-none-match'] === etag && !untrustedAssetUrl) {
+                notModifiedHits += 1;
                 res.writeHead(304, { ETag: etag });
                 res.end();
                 return;
@@ -281,6 +283,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     assert.equal(rechecked.error, undefined);
     assert.equal(rechecked.checkedAt, fakeNow);
     assert.equal(manifestHits, 2);
+    assert.equal(notModifiedHits, 1, 'conditional check must receive HTTP 304');
 
     // 4b. After upgrading to 0.2.0, a manual check hitting 304 settles to up-to-date
     const upgraded = new AppUpdater(dataDir, () => undefined, {
@@ -296,6 +299,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     assert.equal(upgradedCheck.error, undefined);
     assert.equal(upgradedCheck.checkedAt, fakeNow + 5_000);
     assert.equal(manifestHits, 3);
+    assert.equal(notModifiedHits, 2, 'upgraded check must receive HTTP 304 via cached ETag');
 
     // 5. Tampered payload fails SHA-256 verification and cleans up partial file
     serveTampered = true;

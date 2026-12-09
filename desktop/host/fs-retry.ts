@@ -7,7 +7,7 @@ export interface FsRetryOptions {
     delaysMs?: readonly number[];
 }
 
-function isTransientLockError(error: unknown): boolean {
+export function isTransientFsLockError(error: unknown): boolean {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     return typeof code === 'string' && TRANSIENT_FS_LOCK_CODES.has(code);
 }
@@ -25,7 +25,7 @@ export async function withFsLockRetry<T>(
         try {
             return await operation();
         } catch (error) {
-            if (attempt >= delays.length || !isTransientLockError(error)) {
+            if (attempt >= delays.length || !isTransientFsLockError(error)) {
                 throw error;
             }
             await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
