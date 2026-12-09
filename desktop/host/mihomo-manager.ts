@@ -1952,6 +1952,37 @@ export class MihomoManager {
         if (newCleanNode) await this.saveReputation();
     }
 
+    async recordOpenCodeTurnFailure(
+        nodeId: string | undefined,
+        model: string | undefined,
+        kind: 'rate_limited' | 'geo_blocked' | 'dead',
+        cooldownUntil?: number,
+    ): Promise<void> {
+        const slug = normalizeOpenCodeModelSlug(model);
+        const nodes = this.allNodes();
+        const candidatePool = [
+            ...nodes.map((n) => ({ id: n.id, name: n.name, server: n.server, region: n.region, enabled: n.enabled })),
+            { ...OPENCODE_DIRECT_CANDIDATE },
+        ];
+        const failedNode = nodeId
+            ? candidatePool.find((n) => n.id === nodeId)
+            : (this.opencodeNodeId === 'DIRECT'
+                ? OPENCODE_DIRECT_CANDIDATE
+                : nodes.find((n) => n.id === (this.opencodeNodeId ?? this.activeNodeId)));
+        if (!failedNode) return;
+        this.reputation.markOpenCodeFailed(
+            failedNode.id,
+            failedNode.server,
+            kind,
+            cooldownUntil,
+            candidatePool,
+            undefined,
+            slug,
+        );
+        this.emitStatus();
+        await this.saveReputation();
+    }
+
     private async probeOpenCodeThroughNode(
         node: { id: string; server: string },
         opts: { endpoint: string; model: string; useOpenCodeCli?: boolean; apiKey?: string | null; apiStyle?: ApiStyle; sessionId?: string },

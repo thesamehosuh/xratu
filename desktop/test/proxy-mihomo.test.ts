@@ -1778,6 +1778,17 @@ test('Win11 QA proxy regressions: Fake-IP DoH fallback, Marzban info-banner filt
         const status = mgr.getStatus();
         assert.equal(status.activeNodeName, 'DE-Real-01', 'must prefer real node over info banner');
         assert.equal(status.opencodeNodeName, 'DE-Real-01', 'must prefer real node for OpenCode too');
+
+        // 5. OpenCode turn failure immediately demotes a previously clean node to rate_limited
+        // even when auto-rotation does not run.
+        const realNodeId = status.activeNodeId!;
+        const model = 'opencode/subq-savant-1.4-free';
+        await mgr.recordOpenCodeTurnSuccess(realNodeId, model, 'thread-1');
+        assert.equal(mgr.getOpenCodeNodeState(realNodeId, 'subq-savant-1.4-free').status, 'clean');
+        await mgr.recordOpenCodeTurnFailure(realNodeId, model, 'rate_limited', Date.now() + 60_000);
+        assert.equal(mgr.getOpenCodeNodeState(realNodeId, 'subq-savant-1.4-free').status, 'rate_limited');
+        const updatedNode = mgr.getStatus().nodes.find((n) => n.id === realNodeId);
+        assert.equal(updatedNode?.opencodeModels?.['subq-savant-1.4-free']?.status, 'rate_limited');
     } finally {
         await mgr.shutdown();
         await fs.rm(tmp, { recursive: true, force: true });

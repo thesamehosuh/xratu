@@ -5686,7 +5686,7 @@ export class Threads {
 
                 let cliErr = '';
                 let cliAttempt = 0;
-                const maxCliProxyRotations = 2;
+                const maxCliProxyRotations = 5;
                 let lastRes: { exitCode: number | null; stderr: string } = { exitCode: 0, stderr: '' };
                 const preCliGit = await getGitStatus(run.workspace, project.path, undefined, this.directory).catch(() => undefined);
                 const CLI_SNAPSHOT_MAX_BYTES = 512 * 1024;
@@ -5770,7 +5770,16 @@ export class Threads {
                     };
                     const usedSmartRoute = Boolean(cliEnv.HTTPS_PROXY && cliEnv.HTTPS_PROXY === mihomoPre?.getMuxProxyUrl('opencode'));
                     const pinnedNode = threadRoute.startsWith('node:') ? mihomoPre?.getNodeById(threadRoute.slice(5)) : undefined;
-                    const attemptedNode = usedSmartRoute ? mihomoPre?.getActiveOpenCodeNode() : pinnedNode?.enabled ? pinnedNode : undefined;
+                    const activeFallbackNode = threadRoute !== 'direct'
+                        ? mihomoPre?.getNodeById(mihomoPre.getStatus().activeNodeId ?? undefined)
+                        : undefined;
+                    const attemptedNode = usedSmartRoute
+                        ? mihomoPre?.getActiveOpenCodeNode()
+                        : pinnedNode?.enabled
+                            ? pinnedNode
+                            : activeFallbackNode?.enabled
+                                ? activeFallbackNode
+                                : undefined;
                     const attemptAbort = new AbortController();
                     cliAttemptSignal = attemptAbort.signal;
                     const forwardOuterAbort = () => attemptAbort.abort();
@@ -6147,7 +6156,7 @@ export class Threads {
                             run.activeCliHandle = persistentHandle;
                             const doneRes = await persistentHandle.done;
                             if (doneRes.nativeSessionId) run.nativeSessionId = doneRes.nativeSessionId;
-                            if (doneRes.cancelled) {
+                            if (doneRes.cancelled && !abortedForQuotaRotate && !abortedForSteer) {
                                 abort.abort();
                                 throw new DOMException('Aborted', 'AbortError');
                             }
@@ -6234,56 +6243,65 @@ export class Threads {
                     const netCfg = getActiveNetworkConfig();
                     const builtinCfg = normalizeBuiltinProxyConfig(netCfg.builtin);
                     const mihomo = getMihomoManager();
-                    const shouldRotateOpenCodeCli = isOpenCodeFreeCliTurn
+                    const isTrackableOpenCodeCliFailure = isOpenCodeFreeCliTurn
                         && threadRoute !== 'direct'
                         && Boolean(failedText)
-                        && cliAttempt < maxCliProxyRotations
                         && isBuiltInProxyActive()
-                        && builtinCfg.opencodeSmartRotation
                         && Boolean(mihomo);
-                    if (shouldRotateOpenCodeCli && mihomo) {
+                    if (isTrackableOpenCodeCliFailure && mihomo) {
                         const classified = classifyOpenCodeCliRetryError(failedText);
-                        // Auto-rotate on free-model quota/rate limit OR regional geo-block.
-                        // Hunt silently (pill shows live finding state) and automatically
-                        // resume the thread on a clean exit IP.
                         if (classified.rotatable && (classified.kind === 'rate_limited' || classified.kind === 'geo_blocked' || classified.kind === 'dead')) {
-                            cliErr = '';
-                            const outcome = await mihomo.huntWorkingNode({
-                                target: 'opencode',
-                                reason: classified.kind === 'geo_blocked'
-                                    ? 'geo_block'
-                                    : classified.kind === 'dead'
-                                        ? 'proxy_error'
-                                        : 'opencode_limit',
-                                model: cliModel || 'big-pickle',
-                                useOpenCodeCli: true,
-                                failedNodeId: attemptedNode?.id,
-                                failedNodeName: attemptedNode?.name,
-                                failedKind: classified.kind,
-                                failedCooldownUntil: classified.cooldownUntil,
-                                threadId: snapshot.sessionId,
-                                signal,
-                            });
-                            if (outcome.found && outcome.nodeId) {
-                                if (threadRoute.startsWith('node:')) {
-                                    const nextRoute: ProxyRouteSpec = outcome.nodeId === 'DIRECT'
-                                        ? 'opencode-smart'
-                                        : `node:${outcome.nodeId}`;
-                                    await this.setThreadProxyRoute(project, snapshot.sessionId, nextRoute);
-                                }
-                                await mihomo.closeConnectionsForUserHost('opencode', 'opencode.ai');
-                                // Scope disposal to this thread's OpenCode client so unrelated concurrent OpenCode runs survive.
-                                await this.cliSessions.disposeOpenCodeClientsFor({
-                                    threadKey: snapshot.sessionId,
-                                    env: cliEnv,
+                            if (builtinCfg.opencodeSmartRotation && cliAttempt < maxCliProxyRotations) {
+                                // Auto-rotate on free-model quota/rate limit OR regional geo-block.
+                                // Hunt silently (pill shows live finding state) and automatically
+                                // resume the thread on a clean exit IP.
+                                cliErr = '';
+                                const outcome = await mihomo.huntWorkingNode({
+                                    target: 'opencode',
+                                    reason: classified.kind === 'geo_blocked'
+                                        ? 'geo_block'
+                                        : classified.kind === 'dead'
+                                            ? 'proxy_error'
+                                            : 'opencode_limit',
+                                    model: cliModel || 'big-pickle',
+                                    useOpenCodeCli: true,
+                                    failedNodeId: attemptedNode?.id,
+                                    failedNodeName: attemptedNode?.name,
+                                    failedKind: classified.kind,
+                                    failedCooldownUntil: classified.cooldownUntil,
+                                    threadId: snapshot.sessionId,
+                                    signal,
                                 });
-                                if (producedOutput && run.nativeSessionId) {
-                                    attemptPrompt = 'Continue from where you left off without repeating completed work.';
+                                if (outcome.found && outcome.nodeId) {
+                                    if (threadRoute.startsWith('node:')) {
+                                        const nextRoute: ProxyRouteSpec = outcome.nodeId === 'DIRECT'
+                                            ? 'opencode-smart'
+                                            : `node:${outcome.nodeId}`;
+                                        await this.setThreadProxyRoute(project, snapshot.sessionId, nextRoute);
+                                    }
+                                    await mihomo.closeConnectionsForUserHost('opencode', 'opencode.ai');
+                                    // Scope disposal to this thread's OpenCode client so unrelated concurrent OpenCode runs survive.
+                                    await this.cliSessions.disposeOpenCodeClientsFor({
+                                        threadKey: snapshot.sessionId,
+                                        env: cliEnv,
+                                    });
+                                    if (producedOutput && run.nativeSessionId) {
+                                        attemptPrompt = 'Continue from where you left off without repeating completed work.';
+                                    }
+                                    cliAttempt++;
+                                    continue;
                                 }
-                                cliAttempt++;
-                                continue;
+                                cliErr = failedText;
+                            } else {
+                                // Always record the node's quota/geo failure even when auto-rotate is off
+                                // or rotation attempts are exhausted so it never stays falsely marked "Clean".
+                                await mihomo.recordOpenCodeTurnFailure(
+                                    attemptedNode?.id,
+                                    cliModel || 'big-pickle',
+                                    classified.kind,
+                                    classified.cooldownUntil,
+                                );
                             }
-                            cliErr = failedText;
                         }
                     }
                     if (!failedText && mihomoPre && lastRes.exitCode === 0 && producedOutput) {
@@ -6681,10 +6699,14 @@ export class Threads {
                                 const currentPinnedNode = currentPinnedId ? mihomo.getNodeById(currentPinnedId) : undefined;
 
                                 // 1. OpenCode Smart Exit-IP Rotation (strictly for OpenCode free models, triggered ONLY on quota limit)
-                                if (isOpenCodeFreeNativeTurn && builtinCfg.opencodeSmartRotation) {
+                                if (isOpenCodeFreeNativeTurn) {
                                     const oc = classifyOpenCodeRotatableError({ endpoint: target.endpoint, error: err });
                                     if (oc.rotatable && oc.kind === 'rate_limited') {
                                         const activeOc = currentPinnedNode ?? mihomo.getActiveOpenCodeNode();
+                                        if (!builtinCfg.opencodeSmartRotation) {
+                                            await mihomo.recordOpenCodeTurnFailure(activeOc?.id, target.model, 'rate_limited', oc.cooldownUntil);
+                                            return false;
+                                        }
                                         const outcome = await mihomo.huntWorkingNode({
                                             target: 'opencode',
                                             reason: 'opencode_limit',
