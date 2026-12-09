@@ -59,7 +59,7 @@ import {
 import {
     cancelAppUpdateCmd, checkAppUpdatesCmd, downloadAppUpdateCmd, getAppUpdateStateCmd,
 } from '../shared/updater-contracts';
-import { isPathInsideDir, swapAppImageAtomic } from './app-updater';
+import { buildCleanAppImageRelaunchEnv, isPathInsideDir, swapAppImageAtomic } from './app-updater';
 import { spawn } from 'node:child_process';
 import { historyPreview, historyCommit, historyList, historyRead } from '../shared/history-import';
 import { existsSync } from 'node:fs';
@@ -141,6 +141,7 @@ let folderDialogOpen = false;
 let importApproval: { token: string; projectId: string; generation: number } | undefined;
 let quitting = false;
 let stopped = false;
+let pendingAppImageRelaunch: string | null = null;
 const noArgs = z.tuple([]);
 const invalid: Reply = { status: 'error', code: 'invalidRequest' };
 
@@ -895,10 +896,10 @@ function installIpc() {
             }
 
             if (plan.installKind === 'appimage' && process.platform === 'linux' && process.env.APPIMAGE) {
-                const targetAppImage = process.env.APPIMAGE.trim();
+                const targetAppImage = path.resolve(process.env.APPIMAGE.trim());
                 await swapAppImageAtomic(plan.filePath, targetAppImage);
-                app.relaunch({ execPath: targetAppImage });
-                setTimeout(() => app.quit(), 350);
+                pendingAppImageRelaunch = targetAppImage;
+                setTimeout(() => app.quit(), 250);
                 return {
                     status: 'appUpdateInstallResult',
                     action: 'relaunchedAppImage',
@@ -1335,6 +1336,23 @@ if (!app.requestSingleInstanceLock()) {
             stopped = true;
             app.quit();
         });
+    });
+    app.on('quit', () => {
+        if (!pendingAppImageRelaunch) return;
+        const execTarget = pendingAppImageRelaunch;
+        pendingAppImageRelaunch = null;
+        try {
+            app.releaseSingleInstanceLock();
+            const child = spawn(execTarget, [], {
+                cwd: app.getPath('home'),
+                env: buildCleanAppImageRelaunchEnv(process.env),
+                detached: true,
+                stdio: 'ignore',
+            });
+            child.unref();
+        } catch {
+            // Non-fatal relaunch failure; the swapped AppImage is already on disk.
+        }
     });
     void app.whenReady().then(() => {
         if (process.platform === 'darwin') {

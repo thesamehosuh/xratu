@@ -152,6 +152,64 @@ export function digestsMatch(actualHex: string, expectedHex: string): boolean {
  * Atomically replace an active Linux AppImage in place, preserving a `.previous`
  * rollback copy in the same directory so a failed launch can be recovered.
  */
+const APPIMAGE_ENV_KEYS_TO_DELETE = [
+    'APPIMAGE',
+    'APPDIR',
+    'ARGV0',
+    'OWD',
+    'APPIMAGE_UUID',
+    'APPIMAGE_SILENT_INSTALL',
+    'ELECTRON_RUN_AS_NODE',
+] as const;
+
+const APPIMAGE_PATH_LIST_ENV_KEYS = [
+    'LD_LIBRARY_PATH',
+    'PATH',
+    'XDG_DATA_DIRS',
+    'XDG_CONFIG_DIRS',
+    'GSETTINGS_SCHEMA_DIR',
+    'QT_PLUGIN_PATH',
+    'GTK_PATH',
+] as const;
+
+/**
+ * Strip stale FUSE/mount environment variables inherited from an active
+ * AppImage before spawning the replacement AppImage binary on Linux.
+ * Leaving APPDIR or /tmp/.mount_* entries in LD_LIBRARY_PATH causes the new
+ * AppImage runtime to fail with "Cannot mount AppImage" during relaunch.
+ */
+export function buildCleanAppImageRelaunchEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const clean: NodeJS.ProcessEnv = { ...sourceEnv };
+    let oldAppDir = typeof sourceEnv.APPDIR === 'string' && sourceEnv.APPDIR.trim()
+        ? sourceEnv.APPDIR.trim()
+        : null;
+    if (oldAppDir) {
+        while (oldAppDir.endsWith('/')) oldAppDir = oldAppDir.slice(0, -1);
+        if (!oldAppDir) oldAppDir = null;
+    }
+
+    for (const key of APPIMAGE_ENV_KEYS_TO_DELETE) {
+        delete clean[key];
+    }
+
+    const isStaleMountEntry = (entry: string): boolean => {
+        const trimmed = entry.trim();
+        if (!trimmed) return true;
+        if (oldAppDir && (trimmed === oldAppDir || trimmed.startsWith(`${oldAppDir}/`))) return true;
+        return /^\/tmp\/(?:\.mount_|appimage_extracted_)/.test(trimmed);
+    };
+
+    for (const key of APPIMAGE_PATH_LIST_ENV_KEYS) {
+        const raw = clean[key];
+        if (typeof raw !== 'string') continue;
+        const kept = raw.split(':').filter((entry) => !isStaleMountEntry(entry));
+        if (kept.length > 0) clean[key] = kept.join(':');
+        else delete clean[key];
+    }
+
+    return clean;
+}
+
 export async function swapAppImageAtomic(stagedPath: string, targetAppImagePath: string): Promise<{ backupPath: string }> {
     if (!path.isAbsolute(targetAppImagePath)) {
         throw new Error('Target AppImage path must be absolute');

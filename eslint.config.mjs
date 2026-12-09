@@ -3,7 +3,7 @@ import { configs } from 'typescript-eslint';
 // Desktop-reachable shared components under webview-ui/src/components/ are linted here.
 const DESKTOP_COMPONENT_FILES = [
     'webview-ui/src/components/AgentNavigation.ts',
-    'webview-ui/src/components/{ApprovalCard,BackgroundTasksPanel,BranchPicker,CliQuotaBars,CompactSteps,CompletedOutcome,ComposerModelPicker,ComposerProxyPill,ComposerTextarea,DesktopHtmlRenderFrame,Dropdown,InputBar,MessageItem,MessageList,MessageText,NavigationResize,OverlayScrollbarHost,PrivateAccount,ProviderIcon,ProxyRoutePicker,QuestionCard,QueuedMessage,RenderedMarkdown,SecretRequestCard,SettingsControls,SidePanel,SubagentAvatarCircles,ToolDetails,ToolImages,UsagePage,WorkbenchToolbar,XratuLogo}.tsx',
+    'webview-ui/src/components/{AppUpdateButton,ApprovalCard,BackgroundTasksPanel,BranchPicker,CliQuotaBars,CompactSteps,CompletedOutcome,ComposerModelPicker,ComposerProxyPill,ComposerTextarea,DesktopHtmlRenderFrame,Dropdown,InputBar,MessageItem,MessageList,MessageText,NavigationResize,OverlayScrollbarHost,PrivateAccount,ProviderIcon,ProxyRoutePicker,QuestionCard,QueuedMessage,RenderedMarkdown,SecretRequestCard,SettingsControls,SidePanel,SubagentAvatarCircles,ToolDetails,ToolImages,UsagePage,WorkbenchToolbar,XratuLogo}.tsx',
     'webview-ui/src/components/motion/*.tsx',
 ];
 

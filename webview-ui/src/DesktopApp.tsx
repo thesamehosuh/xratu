@@ -11,7 +11,7 @@ import type { DesktopChildSessionView, ThreadOrganizeAction } from '../../deskto
 import type { DesktopBackgroundJobView, PendingAttentionItem, ServiceEvent, ThreadSnapshot, ThreadSummary } from '../../desktop/shared/thread-contracts';
 import type { ProjectScript, TerminalInfo } from '../../desktop/shared/workbench-contracts';
 import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
-import { XRATU_APP_VERSION } from '../../desktop/shared/version';
+import { XRATU_APP_VERSION, XRATU_RELEASES_URL } from '../../desktop/shared/version';
 import {
     defaultDesktopPrefs,
     type BrowserScope, type DesktopBrowserFrame, type DesktopBrowserState, type DesktopDownloadView, type DesktopPrefs, type DesktopPrView,
@@ -31,7 +31,6 @@ import { DesktopSurfacePanel, type SurfaceKind, type SurfaceTab } from './Deskto
 import { DesktopTerminalDrawer, type TerminalDrawerHandle } from './DesktopTerminalDrawer';
 import { DesktopThread, initialDraft, type DesktopSlashHostActions, type ProjectDraft, type RecoverableTurns, type ThreadActions } from './DesktopThread';
 import { DesktopToast, type ToastItem } from './DesktopToast';
-import { DesktopUpdateModal } from './DesktopUpdateModal';
 import { DesktopUsageSettings } from './DesktopUsageSettings';
 import { DesktopWelcome } from './DesktopWelcome';
 import { DesktopWorkspaceCard, type DesktopGitState } from './DesktopWorkspaceCard';
@@ -151,7 +150,6 @@ function App() {
     const [settingsState, setSettingsState] = useState<{ section: DesktopSettingsSection; returnToComposer?: boolean; autoScanProxyClients?: boolean }>();
     const [usageOpen, setUsageOpen] = useState(false);
     const [downloadsOpen, setDownloadsOpen] = useState(false);
-    const [updateModalOpen, setUpdateModalOpen] = useState(false);
     const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>({
         currentVersion: XRATU_APP_VERSION,
         phase: 'idle',
@@ -407,7 +405,7 @@ function App() {
     useEffect(() => {
         if (!focusSession || working) return;
         const modalOpen = Boolean(
-            settingsState || paletteState.open || addProjectOpen || usageOpen || prModalState.open || downloadsOpen || updateModalOpen,
+            settingsState || paletteState.open || addProjectOpen || usageOpen || prModalState.open || downloadsOpen,
         );
         if (modalOpen) {
             setFocusSession(false);
@@ -429,7 +427,7 @@ function App() {
             return () => window.cancelAnimationFrame(raf);
         }
         setFocusSession(false);
-    }, [focusSession, working, settingsState, paletteState.open, addProjectOpen, usageOpen, prModalState.open, downloadsOpen, updateModalOpen]);
+    }, [focusSession, working, settingsState, paletteState.open, addProjectOpen, usageOpen, prModalState.open, downloadsOpen]);
 
     const read = useCallback(() => {
         void run('read', () => window.workspace.read()).then((ok) => {
@@ -1172,7 +1170,6 @@ function App() {
                 && !usageOpen
                 && !prModalState.open
                 && !downloadsOpen
-                && !updateModalOpen
             ) {
                 const activeEl = document.activeElement as HTMLElement | null;
                 const tag = activeEl?.tagName;
@@ -1189,7 +1186,7 @@ function App() {
         };
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [addProjectOpen, downloadsOpen, handleNewThread, handleToggleTerminal, language, missingSelected, navigateHistory, openSurfaceTab, paletteState.open, prModalState.open, resolvedKeybindings, selected, settingsState, updateModalOpen, usageOpen]);
+    }, [addProjectOpen, downloadsOpen, handleNewThread, handleToggleTerminal, language, missingSelected, navigateHistory, openSurfaceTab, paletteState.open, prModalState.open, resolvedKeybindings, selected, settingsState, usageOpen]);
 
     useEffect(() => {
         if (!appearanceDraft) return;
@@ -1514,10 +1511,10 @@ function App() {
     ]);
 
     useEffect(() => {
-        if (paletteState.open || settingsState || addProjectOpen || usageOpen || downloadsOpen || prModalState.open || updateModalOpen) {
+        if (paletteState.open || settingsState || addProjectOpen || usageOpen || downloadsOpen || prModalState.open) {
             setWorkspaceCardOpen(false);
         }
-    }, [addProjectOpen, downloadsOpen, paletteState.open, prModalState.open, settingsState, updateModalOpen, usageOpen]);
+    }, [addProjectOpen, downloadsOpen, paletteState.open, prModalState.open, settingsState, usageOpen]);
 
     useEffect(() => {
         let cancelled = false;
@@ -1536,17 +1533,70 @@ function App() {
         };
     }, []);
 
-    const handleOpenUpdates = useCallback(() => {
-        if (!wide) setSidebarOpen(false);
-        setUpdateModalOpen(true);
-        if (appUpdateState.phase === 'idle' || appUpdateState.phase === 'up-to-date' || appUpdateState.phase === 'error') {
-            void window.workspace.checkAppUpdates(true, false).then((res) => {
+    const handleAppUpdateAction = useCallback(() => {
+        const phase = appUpdateState.phase;
+        if (phase === 'checking' || phase === 'verifying' || phase === 'installing') return;
+
+        if (phase === 'available') {
+            if (appUpdateState.errorCode === 'noPlatformAsset') {
+                void window.workspace.openExternalUrl(appUpdateState.releaseUrl || XRATU_RELEASES_URL);
+                return;
+            }
+            void window.workspace.downloadAppUpdate().then((res) => {
+                if (res.status === 'appUpdateState') {
+                    setAppUpdateState(res.state);
+                    if (res.state.phase === 'error') {
+                        const msg = res.state.errorCode === 'checksumMismatch'
+                            ? labels.updatesChecksumError
+                            : (res.state.error || labels.updatesStatusIdle);
+                        notify(msg, 'error');
+                    }
+                }
+            }).catch(() => undefined);
+            return;
+        }
+
+        if (phase === 'downloading') {
+            void window.workspace.cancelAppUpdate().then((res) => {
                 if (res.status === 'appUpdateState') setAppUpdateState(res.state);
             }).catch(() => undefined);
+            return;
         }
-    }, [appUpdateState.phase, wide]);
 
-    const updateAvailable = appUpdateState.phase === 'available' || appUpdateState.phase === 'ready';
+        if (phase === 'ready') {
+            void window.workspace.installAppUpdate().then((res) => {
+                if (res.status === 'appUpdateInstallResult') {
+                    setAppUpdateState(res.state);
+                    if (res.action === 'openedFile') notify(labels.updatesOpenedToast, 'success');
+                    else if (res.action === 'revealedFile') notify(labels.updatesRevealedToast, 'calm');
+                } else if (res.status === 'appUpdateState') {
+                    setAppUpdateState(res.state);
+                    if (res.state.phase === 'error') {
+                        notify(res.state.error || labels.updatesStatusIdle, 'error');
+                    }
+                }
+            }).catch(() => undefined);
+            return;
+        }
+
+        void window.workspace.checkAppUpdates(true, false).then((res) => {
+            if (res.status === 'appUpdateState') {
+                setAppUpdateState(res.state);
+                if (res.state.phase === 'up-to-date') {
+                    notify(labels.updatesStatusUpToDate, 'calm');
+                } else if (res.state.phase === 'error') {
+                    const msg = res.state.errorCode === 'offline'
+                        ? labels.updatesOfflineError
+                        : (res.state.error || labels.updatesStatusIdle);
+                    notify(msg, res.state.errorCode === 'offline' ? 'warning' : 'error');
+                }
+            }
+        }).catch(() => undefined);
+    }, [
+        appUpdateState.errorCode, appUpdateState.phase, appUpdateState.releaseUrl,
+        labels.updatesChecksumError, labels.updatesOfflineError, labels.updatesOpenedToast,
+        labels.updatesRevealedToast, labels.updatesStatusIdle, labels.updatesStatusUpToDate, notify,
+    ]);
 
     const activeTitle = activeThread?.projectId === selected?.id ? activeThread?.title : null;
     const runningBackgroundCount = backgroundJobs.filter((job) => job.running).length;
@@ -1768,8 +1818,8 @@ function App() {
                     if (!wide) setSidebarOpen(false);
                     setDownloadsOpen(true);
                 }}
-                onCheckUpdates={handleOpenUpdates}
-                updateAvailable={updateAvailable}
+                onCheckUpdates={handleAppUpdateAction}
+                appUpdateState={appUpdateState}
                 prCount={activePrView?.links.length ?? 0}
                 downloadCount={downloads.length}
                 activeDownloads={downloads.some((d) => d.status === 'downloading' || d.status === 'queued')}
@@ -1873,7 +1923,7 @@ function App() {
                             attention={attentionItems}
                             activeProjectId={selected?.id}
                             activeSessionId={activeSessionId}
-                            modalOpen={Boolean(settingsState || usageOpen || downloadsOpen || updateModalOpen || prModalState.open || addProjectOpen || detailPopup)}
+                            modalOpen={Boolean(settingsState || usageOpen || downloadsOpen || prModalState.open || addProjectOpen || detailPopup)}
                             downloads={downloads}
                             onOpenThread={(projectId, sessionId) => {
                                 setSettingsState(undefined);
@@ -2255,33 +2305,6 @@ function App() {
             </AnimatePresence>
 
             <AnimatePresence>
-                {updateModalOpen && (
-                    <SidePanel key="updates-modal" label={labels.updatesModalTitle} className="connection-drawer compact-dialog desktop-utility-modal is-compact" onClose={() => setUpdateModalOpen(false)}>
-                        <div className="desktop-utility-modal-shell">
-                            <header className="desktop-utility-modal-head">
-                                <h2>{labels.updatesModalTitle}</h2>
-                                <button type="button" className="ghost-btn small" aria-label={labels.close} onClick={() => setUpdateModalOpen(false)}>
-                                    <X size={16} />
-                                </button>
-                            </header>
-                            <div className="desktop-utility-modal-body">
-                                <DesktopUpdateModal
-                                    language={language}
-                                    state={appUpdateState}
-                                    onStateChange={setAppUpdateState}
-                                    onOpenNetworkSettings={() => {
-                                        setUpdateModalOpen(false);
-                                        setSettingsState({ section: 'network' });
-                                    }}
-                                    onNotify={(msg, tone) => notify(msg, tone ?? 'calm')}
-                                />
-                            </div>
-                        </div>
-                    </SidePanel>
-                )}
-            </AnimatePresence>
-
-            <AnimatePresence>
                 {settingsState && (
                     <DesktopSettingsModal
                         key="settings-modal"
@@ -2313,11 +2336,8 @@ function App() {
                             setSurfaceOpen(false);
                             setWorkspaceCardOpen(true);
                         } : undefined}
-                        onOpenUpdates={() => {
-                            setSettingsState(undefined);
-                            handleOpenUpdates();
-                        }}
-                        updateAvailable={updateAvailable}
+                        onOpenUpdates={handleAppUpdateAction}
+                        appUpdateState={appUpdateState}
                         onSetLocale={chooseLanguage}
                         onChangeAppearance={changeAppearance}
                         onUpdateDesktopPrefs={updateDesktopPrefs}

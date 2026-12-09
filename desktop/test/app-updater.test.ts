@@ -10,6 +10,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import {
     AppUpdater,
+    buildCleanAppImageRelaunchEnv,
     isAllowedUpdateUrl,
     PASSIVE_CHECK_COOLDOWN_MS,
     swapAppImageAtomic,
@@ -395,4 +396,79 @@ test('scripts/generate-release-manifest.mjs produces valid SHA256SUMS.txt and la
     const sums = await readFile(path.join(tmpDir, 'SHA256SUMS.txt'), 'utf8');
     assert.ok(sums.includes(`${sha256Hex(winBytes)}  xratu-0.2.0-win-x64.exe`));
     assert.ok(sums.includes(`${sha256Hex(appImageBytes)}  xratu-0.2.0-linux-x64.AppImage`));
+});
+
+test('buildCleanAppImageRelaunchEnv strips stale AppImage FUSE mount variables without touching system paths', () => {
+    const clean = buildCleanAppImageRelaunchEnv({
+        HOME: '/home/tester',
+        DISPLAY: ':0',
+        APPIMAGE: '/home/tester/Applications/Xratu-Desktop.AppImage',
+        APPDIR: '/tmp/.mount_Xratu-AbCdEf',
+        ARGV0: '/home/tester/Applications/Xratu-Desktop.AppImage',
+        OWD: '/home/tester',
+        APPIMAGE_UUID: '1234',
+        ELECTRON_RUN_AS_NODE: '1',
+        LD_LIBRARY_PATH: '/tmp/.mount_Xratu-AbCdEf/usr/lib:/usr/local/lib:/tmp/appimage_extracted_999/lib',
+        PATH: '/tmp/.mount_Xratu-AbCdEf/usr/bin:/usr/bin:/bin',
+        XDG_DATA_DIRS: '/tmp/.mount_Xratu-AbCdEf/usr/share',
+    });
+
+    assert.equal(clean.HOME, '/home/tester');
+    assert.equal(clean.DISPLAY, ':0');
+    assert.equal(clean.APPIMAGE, undefined);
+    assert.equal(clean.APPDIR, undefined);
+    assert.equal(clean.ARGV0, undefined);
+    assert.equal(clean.OWD, undefined);
+    assert.equal(clean.APPIMAGE_UUID, undefined);
+    assert.equal(clean.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(clean.LD_LIBRARY_PATH, '/usr/local/lib');
+    assert.equal(clean.PATH, '/usr/bin:/bin');
+    assert.equal(clean.XDG_DATA_DIRS, undefined);
+});
+
+test('scripts/generate-release-notes.mjs produces T3-style summary and folded full changelog', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-notes-gen-'));
+    t.after(async () => rm(tmpDir, { recursive: true, force: true }));
+
+    const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'Hosuh',
+        GIT_AUTHOR_EMAIL: 'hosuh@example.com',
+        GIT_COMMITTER_NAME: 'Hosuh',
+        GIT_COMMITTER_EMAIL: 'hosuh@example.com',
+    };
+    await execFileAsync('git', ['init'], { cwd: tmpDir, env: gitEnv });
+    await writeFile(path.join(tmpDir, 'a.txt'), 'v1\n');
+    await execFileAsync('git', ['add', '.'], { cwd: tmpDir, env: gitEnv });
+    await execFileAsync('git', ['commit', '-m', 'feat: initial release'], { cwd: tmpDir, env: gitEnv });
+    await execFileAsync('git', ['tag', 'v0.1.0'], { cwd: tmpDir, env: gitEnv });
+
+    await writeFile(path.join(tmpDir, 'a.txt'), 'v2\n');
+    await execFileAsync('git', ['add', '.'], { cwd: tmpDir, env: gitEnv });
+    await execFileAsync('git', ['commit', '-m', 'feat(updater): inline circular progress button (#15)'], { cwd: tmpDir, env: gitEnv });
+    await writeFile(path.join(tmpDir, 'b.txt'), 'fix\n');
+    await execFileAsync('git', ['add', '.'], { cwd: tmpDir, env: gitEnv });
+    await execFileAsync('git', ['commit', '-m', 'fix(linux): clean AppImage relaunch env (#16)'], { cwd: tmpDir, env: gitEnv });
+    await execFileAsync('git', ['tag', 'v0.1.1'], { cwd: tmpDir, env: gitEnv });
+
+    const scriptPath = path.resolve(process.cwd(), 'scripts', 'generate-release-notes.mjs');
+    const fullPath = path.join(tmpDir, 'release-notes.md');
+    const summaryPath = path.join(tmpDir, 'release-summary.md');
+
+    await execFileAsync(process.execPath, [
+        scriptPath,
+        '--tag', 'v0.1.1',
+        '--repo', 'thesamehosuh/xratu',
+        '--output', fullPath,
+        '--summary-output', summaryPath,
+    ], { cwd: tmpDir, env: gitEnv });
+
+    const summary = await readFile(summaryPath, 'utf8');
+    const full = await readFile(fullPath, 'utf8');
+    assert.match(summary, /^\*\*v0\.1\.1\*\* · 2 changes from 1 contributor/);
+    assert.match(summary, /### Features[\s\S]*\*\*Updater:\*\* Inline circular progress button\. \(\[#15\]/);
+    assert.match(summary, /### Fixes[\s\S]*\*\*Linux:\*\* Clean AppImage relaunch env\. \(\[#16\]/);
+    assert.doesNotMatch(summary, /<details>/);
+    assert.match(full, /<details>\s*<summary>Full changelog<\/summary>/);
+    assert.match(full, /compare\/v0\.1\.0\.\.\.v0\.1\.1/);
 });
