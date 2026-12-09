@@ -174,6 +174,12 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
         const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
         if (urlPath === '/latest.json') {
+            res.writeHead(302, { Location: `${origin}/cdn/latest.json` });
+            res.end();
+            return;
+        }
+
+        if (urlPath === '/cdn/latest.json') {
             manifestHits += 1;
             const etag = '"v0.2.0-etag"';
             if (req.headers['if-none-match'] === etag && !untrustedAssetUrl) {
@@ -268,11 +274,28 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     assert.equal(cached.phase, 'available');
     assert.equal(manifestHits, 1);
 
-    // 4. After cooldown, conditional ETag request receives 304 without re-parsing
+    // 4. After cooldown, conditional ETag request through 302 -> 304 succeeds without missing Location error
     fakeNow += PASSIVE_CHECK_COOLDOWN_MS + 1000;
-    const rechecked = await updater.check({ force: false, silent: true });
+    const rechecked = await updater.check({ force: true, silent: false });
     assert.equal(rechecked.phase, 'available');
+    assert.equal(rechecked.error, undefined);
+    assert.equal(rechecked.checkedAt, fakeNow);
     assert.equal(manifestHits, 2);
+
+    // 4b. After upgrading to 0.2.0, a manual check hitting 304 settles to up-to-date
+    const upgraded = new AppUpdater(dataDir, () => undefined, {
+        currentVersion: '0.2.0',
+        manifestUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: fakeEnv,
+        now: () => fakeNow + 5_000,
+    });
+    const upgradedCheck = await upgraded.check({ force: true, silent: false });
+    assert.equal(upgradedCheck.phase, 'up-to-date');
+    assert.equal(upgradedCheck.error, undefined);
+    assert.equal(upgradedCheck.checkedAt, fakeNow + 5_000);
+    assert.equal(manifestHits, 3);
 
     // 5. Tampered payload fails SHA-256 verification and cleans up partial file
     serveTampered = true;

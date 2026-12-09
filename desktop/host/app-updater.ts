@@ -33,11 +33,13 @@ import {
     XRATU_UPDATE_MANIFEST_URL,
 } from '../shared/version';
 import { getProxyDispatcherForUrlAsync } from './network-policy';
+import { renameWithRetry } from './fs-retry';
 
 export const PASSIVE_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 256 * 1024;
 const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024; // 1 GiB safety ceiling
 const MAX_REDIRECTS = 6;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CHECK_TIMEOUT_MS = 20_000;
 const PROGRESS_THROTTLE_MS = 120;
 
@@ -302,11 +304,13 @@ export class AppUpdater {
         try {
             const raw = JSON.parse(await readFile(this.cachePath, 'utf8')) as PersistedUpdateCache;
             if (!raw || typeof raw !== 'object') return;
-            this.cache = raw;
             const parsedManifest = raw.manifest ? updateManifestSchema.safeParse(raw.manifest) : null;
             if (parsedManifest?.success) {
+                this.cache = { ...raw, manifest: parsedManifest.data };
                 this.activeManifest = parsedManifest.data;
                 await this.reconcileManifest(parsedManifest.data, raw.checkedAt, false);
+            } else {
+                this.cache = raw.staged ? { staged: raw.staged } : {};
             }
         } catch {
             // No prior cache or corrupt cache - start fresh.
@@ -317,8 +321,12 @@ export class AppUpdater {
         try {
             await mkdir(this.updatesRoot, { recursive: true });
             const tmp = `${this.cachePath}.tmp-${process.pid}`;
-            await writeFile(tmp, `${JSON.stringify(this.cache, null, 2)}\n`, 'utf8');
-            await rename(tmp, this.cachePath);
+            try {
+                await writeFile(tmp, `${JSON.stringify(this.cache, null, 2)}\n`, 'utf8');
+                await renameWithRetry(tmp, this.cachePath);
+            } finally {
+                await rm(tmp, { force: true }).catch(() => undefined);
+            }
         } catch {
             // Non-fatal metadata write failure.
         }
@@ -438,7 +446,7 @@ export class AppUpdater {
                 dispatcher,
                 signal,
             });
-            if (res.status >= 300 && res.status < 400) {
+            if (REDIRECT_STATUSES.has(res.status)) {
                 const location = res.headers.get('location');
                 await res.body?.cancel().catch(() => undefined);
                 if (!location) {
@@ -501,13 +509,14 @@ export class AppUpdater {
         const timeout = AbortSignal.timeout(CHECK_TIMEOUT_MS);
         try {
             const headers: Record<string, string> = { Accept: 'application/json' };
-            if (this.cache.etag) headers['If-None-Match'] = this.cache.etag;
+            if (this.cache.etag && this.cache.manifest) headers['If-None-Match'] = this.cache.etag;
 
             const res = await this.fetchWithRedirectGuard(this.manifestUrl, headers, timeout);
             const checkedAt = this.now();
 
             if (res.status === 304 && this.cache.manifest) {
                 await res.body?.cancel().catch(() => undefined);
+                this.cache.etag = res.headers.get('etag') ?? this.cache.etag;
                 this.cache.checkedAt = checkedAt;
                 await this.persistCache();
                 return this.reconcileManifest(this.cache.manifest, checkedAt, true);

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, open, realpath, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { providerIdForUrl, providerLabelForUrl } from '../../packages/engine/src/providerIdentity';
@@ -22,6 +22,7 @@ import {
     type Command, type Locale, type Preferences, type ProjectedProject, type Reply,
 } from '../shared/contracts';
 import { browseProjectFolders } from './browse-project-folders';
+import { readFileUtf8WithRetry, renameWithRetry } from './fs-retry';
 import { resolveProjectGitBranch, resolveProjectLogoUrl } from './project-assets';
 
 async function projectOne(entry: Preferences['projects'][number]): Promise<ProjectedProject> {
@@ -563,7 +564,7 @@ export class ProjectStore {
     private async read(): Promise<Preferences> {
         let data: string;
         try {
-            data = await readFile(this.file, 'utf8');
+            data = await readFileUtf8WithRetry(this.file);
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                 return { version: 1, locale: this.defaultLocale, projects: [] };
@@ -605,7 +606,7 @@ export class ProjectStore {
             } finally {
                 await file.close();
             }
-            await rename(temporary, this.file);
+            await renameWithRetry(temporary, this.file);
         } finally {
             await rm(temporary, { force: true }).catch(() => undefined);
         }

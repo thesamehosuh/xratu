@@ -41,6 +41,14 @@ export function formatUpdatePercent(state: AppUpdateState): number | null {
     return Math.min(100, Math.max(0, Math.round((state.downloadedBytes / state.totalBytes) * 100)));
 }
 
+export function shouldShowUpdatePopover(state: AppUpdateState): boolean {
+    return state.phase === 'available'
+        || state.phase === 'downloading'
+        || state.phase === 'verifying'
+        || state.phase === 'ready'
+        || state.phase === 'error';
+}
+
 export function updateButtonTooltip(state: AppUpdateState, language: Locale): string {
     const labels = strings[language];
     const ver = state.tag || (state.latestVersion ? `v${state.latestVersion}` : '');
@@ -130,14 +138,14 @@ export function AppUpdateButton({
 
     useEffect(() => clearTimers, [clearTimers]);
 
-    const hasChangelogCard = Boolean(
-        state.notes
-        || state.phase === 'available'
-        || state.phase === 'downloading'
-        || state.phase === 'verifying'
-        || state.phase === 'ready'
-        || state.phase === 'error',
-    );
+    const hasChangelogCard = shouldShowUpdatePopover(state);
+
+    useEffect(() => {
+        if (!hasChangelogCard) {
+            clearTimers();
+            setPopoverOpen(false);
+        }
+    }, [clearTimers, hasChangelogCard]);
 
     const computePopoverPosition = useCallback(() => {
         const rect = buttonRef.current?.getBoundingClientRect();
@@ -239,6 +247,7 @@ export function AppUpdateButton({
     const tooltip = updateButtonTooltip(state, language);
     const versionBadge = state.tag || (state.latestVersion ? `v${state.latestVersion}` : '');
     const currentVersion = state.currentVersion || XRATU_APP_VERSION;
+    const showNextVersion = Boolean(versionBadge && state.latestVersion && state.latestVersion !== currentVersion);
 
     const changelogHtml = useMemo(() => {
         const summary = extractChangelogSummary(state.notes);
@@ -429,7 +438,7 @@ export function AppUpdateButton({
                             <div className="xratu-update-popover-head">
                                 <div className="xratu-update-popover-versions" dir="ltr">
                                     <span className="xratu-update-popover-current">v{currentVersion}</span>
-                                    {versionBadge && (
+                                    {showNextVersion && (
                                         <>
                                             <span className="xratu-update-popover-arrow" aria-hidden="true">→</span>
                                             <span className="xratu-update-popover-next">{versionBadge}</span>
