@@ -5768,18 +5768,20 @@ export class Threads {
                         ...(openCodeMcpEnv ?? {}),
                         ...(cliId === 'claude' && mcpBridge ? { CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS: '0' } : {}),
                     };
+                    const attemptStartedAt = Date.now();
                     const usedSmartRoute = Boolean(cliEnv.HTTPS_PROXY && cliEnv.HTTPS_PROXY === mihomoPre?.getMuxProxyUrl('opencode'));
                     const pinnedNode = threadRoute.startsWith('node:') ? mihomoPre?.getNodeById(threadRoute.slice(5)) : undefined;
-                    const activeFallbackNode = threadRoute !== 'direct'
-                        ? mihomoPre?.getNodeById(mihomoPre.getStatus().activeNodeId ?? undefined)
-                        : undefined;
-                    const attemptedNode = usedSmartRoute
-                        ? mihomoPre?.getActiveOpenCodeNode()
-                        : pinnedNode?.enabled
-                            ? pinnedNode
-                            : activeFallbackNode?.enabled
-                                ? activeFallbackNode
-                                : undefined;
+                    // Only attribute reputation to an exact, unambiguous exit node (never guess for dynamic `fastest`/`auto` routes).
+                    const attemptedNode = threadRoute === 'direct'
+                        ? undefined
+                        : usedSmartRoute
+                            ? mihomoPre?.getActiveOpenCodeNode()
+                            : pinnedNode?.enabled
+                                ? pinnedNode
+                                : threadRoute === 'proxy'
+                                    ? mihomoPre?.getNodeById(mihomoPre.getStatus().activeNodeId ?? undefined)
+                                    : undefined;
+                    const attemptedNodeId = threadRoute === 'direct' ? 'DIRECT' : attemptedNode?.id;
                     const attemptAbort = new AbortController();
                     cliAttemptSignal = attemptAbort.signal;
                     const forwardOuterAbort = () => attemptAbort.abort();
@@ -6244,14 +6246,13 @@ export class Threads {
                     const builtinCfg = normalizeBuiltinProxyConfig(netCfg.builtin);
                     const mihomo = getMihomoManager();
                     const isTrackableOpenCodeCliFailure = isOpenCodeFreeCliTurn
-                        && threadRoute !== 'direct'
                         && Boolean(failedText)
                         && isBuiltInProxyActive()
                         && Boolean(mihomo);
                     if (isTrackableOpenCodeCliFailure && mihomo) {
                         const classified = classifyOpenCodeCliRetryError(failedText);
                         if (classified.rotatable && (classified.kind === 'rate_limited' || classified.kind === 'geo_blocked' || classified.kind === 'dead')) {
-                            if (builtinCfg.opencodeSmartRotation && cliAttempt < maxCliProxyRotations) {
+                            if (threadRoute !== 'direct' && builtinCfg.opencodeSmartRotation && cliAttempt < maxCliProxyRotations) {
                                 // Auto-rotate on free-model quota/rate limit OR regional geo-block.
                                 // Hunt silently (pill shows live finding state) and automatically
                                 // resume the thread on a clean exit IP.
@@ -6265,7 +6266,7 @@ export class Threads {
                                             : 'opencode_limit',
                                     model: cliModel || 'big-pickle',
                                     useOpenCodeCli: true,
-                                    failedNodeId: attemptedNode?.id,
+                                    failedNodeId: attemptedNodeId,
                                     failedNodeName: attemptedNode?.name,
                                     failedKind: classified.kind,
                                     failedCooldownUntil: classified.cooldownUntil,
@@ -6292,11 +6293,11 @@ export class Threads {
                                     continue;
                                 }
                                 cliErr = failedText;
-                            } else {
-                                // Always record the node's quota/geo failure even when auto-rotate is off
-                                // or rotation attempts are exhausted so it never stays falsely marked "Clean".
+                            } else if (attemptedNodeId) {
+                                // Always record the node's quota/geo/dead failure even when auto-rotate is off,
+                                // on an explicit direct route, or after rotation attempts are exhausted.
                                 await mihomo.recordOpenCodeTurnFailure(
-                                    attemptedNode?.id,
+                                    attemptedNodeId,
                                     cliModel || 'big-pickle',
                                     classified.kind,
                                     classified.cooldownUntil,
@@ -6305,8 +6306,13 @@ export class Threads {
                         }
                     }
                     if (!failedText && mihomoPre && lastRes.exitCode === 0 && producedOutput) {
-                        const routeUnchanged = !usedSmartRoute || attemptedNode?.id === mihomoPre.getActiveOpenCodeNode()?.id;
-                        await mihomoPre.recordOpenCodeTurnSuccess(routeUnchanged ? attemptedNode?.id : undefined, cliModel, snapshot.sessionId);
+                        const routeUnchanged = !usedSmartRoute || attemptedNodeId === mihomoPre.getActiveOpenCodeNode()?.id;
+                        await mihomoPre.recordOpenCodeTurnSuccess(
+                            routeUnchanged ? attemptedNodeId : undefined,
+                            cliModel,
+                            snapshot.sessionId,
+                            attemptStartedAt,
+                        );
                     }
                     break;
                 }
@@ -6654,6 +6660,38 @@ export class Threads {
                     let dropped = 0;
                     let compacted = false;
                     let steersDelivered = 0;
+                    let recordedOpenCodeFailure = false;
+
+                    const resolveNativeOpenCodeNodeId = (
+                        mihomo: NonNullable<ReturnType<typeof getMihomoManager>>,
+                        rawRoute: ProxyRouteSpec,
+                        builtinCfg: ReturnType<typeof normalizeBuiltinProxyConfig>,
+                    ): { nodeId?: string; nodeName?: string; effectiveRoute: ProxyRouteSpec } => {
+                        const effectiveRoute: ProxyRouteSpec = rawRoute === 'inherit'
+                            ? builtinCfg.opencodeFreeThreadRoute
+                            : rawRoute;
+                        if (effectiveRoute === 'direct') return { nodeId: 'DIRECT', nodeName: 'Direct', effectiveRoute };
+                        if (effectiveRoute.startsWith('node:')) {
+                            const pinned = mihomo.getNodeById(effectiveRoute.slice(5));
+                            return pinned?.enabled
+                                ? { nodeId: pinned.id, nodeName: pinned.name, effectiveRoute }
+                                : { effectiveRoute };
+                        }
+                        if (
+                            effectiveRoute === 'opencode-smart'
+                            || (builtinCfg.opencodeSmartRotation && (effectiveRoute === 'auto' || effectiveRoute === 'proxy' || effectiveRoute === 'fastest'))
+                        ) {
+                            const ocNode = mihomo.getActiveOpenCodeNode();
+                            return ocNode ? { nodeId: ocNode.id, nodeName: ocNode.name, effectiveRoute } : { effectiveRoute };
+                        }
+                        if (effectiveRoute === 'proxy') {
+                            const st = mihomo.getStatus();
+                            return st.activeNodeId
+                                ? { nodeId: st.activeNodeId, nodeName: st.activeNodeName ?? undefined, effectiveRoute }
+                                : { effectiveRoute };
+                        }
+                        return { effectiveRoute };
+                    };
 
                     const events = xratuEngine.runTurn({
                         model: target.model,
@@ -6692,50 +6730,58 @@ export class Threads {
                                 const mihomo = getMihomoManager();
                                 if (!mihomo || !isBuiltInProxyActive()) return false;
                                 const threadRoute = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
-                                if (threadRoute === 'direct') return false;
                                 const builtinCfg = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
 
                                 const currentPinnedId = threadRoute.startsWith('node:') ? threadRoute.slice(5) : undefined;
                                 const currentPinnedNode = currentPinnedId ? mihomo.getNodeById(currentPinnedId) : undefined;
 
-                                // 1. OpenCode Smart Exit-IP Rotation (strictly for OpenCode free models, triggered ONLY on quota limit)
+                                // 1. OpenCode Smart Exit-IP Rotation & reputation bookkeeping (strictly for OpenCode free models)
                                 if (isOpenCodeFreeNativeTurn) {
                                     const oc = classifyOpenCodeRotatableError({ endpoint: target.endpoint, error: err });
-                                    if (oc.rotatable && oc.kind === 'rate_limited') {
-                                        const activeOc = currentPinnedNode ?? mihomo.getActiveOpenCodeNode();
-                                        if (!builtinCfg.opencodeSmartRotation) {
-                                            await mihomo.recordOpenCodeTurnFailure(activeOc?.id, target.model, 'rate_limited', oc.cooldownUntil);
+                                    if (oc.rotatable && (oc.kind === 'rate_limited' || oc.kind === 'geo_blocked' || oc.kind === 'dead')) {
+                                        const resolved = resolveNativeOpenCodeNodeId(mihomo, threadRoute, builtinCfg);
+                                        if (resolved.effectiveRoute !== 'direct' && builtinCfg.opencodeSmartRotation && oc.kind === 'rate_limited') {
+                                            const outcome = await mihomo.huntWorkingNode({
+                                                target: 'opencode',
+                                                reason: 'opencode_limit',
+                                                endpoint: target.endpoint,
+                                                model: target.model,
+                                                apiKey: target.key,
+                                                apiStyle,
+                                                sessionId: snapshot.sessionId,
+                                                failedNodeId: resolved.nodeId,
+                                                failedNodeName: resolved.nodeName,
+                                                failedKind: 'rate_limited',
+                                                failedCooldownUntil: oc.cooldownUntil,
+                                                threadId: snapshot.sessionId,
+                                                signal,
+                                            });
+                                            if (outcome.found && outcome.nodeId) {
+                                                recordedOpenCodeFailure = false;
+                                                if (threadRoute.startsWith('node:')) {
+                                                    const nextRoute: ProxyRouteSpec = outcome.nodeId === 'DIRECT'
+                                                        ? 'opencode-smart'
+                                                        : `node:${outcome.nodeId}`;
+                                                    await this.setThreadProxyRoute(project, snapshot.sessionId, nextRoute);
+                                                }
+                                                run.authFailure = false;
+                                                run.lastHttpStatus = undefined;
+                                                return true;
+                                            }
+                                            recordedOpenCodeFailure = true;
                                             return false;
                                         }
-                                        const outcome = await mihomo.huntWorkingNode({
-                                            target: 'opencode',
-                                            reason: 'opencode_limit',
-                                            endpoint: target.endpoint,
-                                            model: target.model,
-                                            apiKey: target.key,
-                                            apiStyle,
-                                            sessionId: snapshot.sessionId,
-                                            failedNodeId: activeOc?.id,
-                                            failedNodeName: activeOc?.name,
-                                            failedKind: 'rate_limited',
-                                            failedCooldownUntil: oc.cooldownUntil,
-                                            threadId: snapshot.sessionId,
-                                            signal,
-                                        });
-                                        if (outcome.found && outcome.nodeId) {
-                                            if (threadRoute.startsWith('node:')) {
-                                                const nextRoute: ProxyRouteSpec = outcome.nodeId === 'DIRECT'
-                                                    ? 'opencode-smart'
-                                                    : `node:${outcome.nodeId}`;
-                                                await this.setThreadProxyRoute(project, snapshot.sessionId, nextRoute);
-                                            }
-                                            run.authFailure = false;
-                                            run.lastHttpStatus = undefined;
-                                            return true;
+                                        if (resolved.nodeId) {
+                                            await mihomo.recordOpenCodeTurnFailure(resolved.nodeId, target.model, oc.kind, oc.cooldownUntil);
+                                            recordedOpenCodeFailure = true;
                                         }
-                                        return false;
+                                        if (oc.kind !== 'geo_blocked' || resolved.effectiveRoute === 'direct') {
+                                            return false;
+                                        }
                                     }
                                 }
+
+                                if (threadRoute === 'direct') return false;
 
                                 // 2. Geo-Block Auto-Rotation (SEPARATE toggle)
                                 if (builtinCfg.geoBlockAutoRotation) {
@@ -6760,6 +6806,7 @@ export class Threads {
                                             } else {
                                                 await this.setThreadProxyRoute(project, snapshot.sessionId, `node:${outcome.nodeId}`);
                                             }
+                                            recordedOpenCodeFailure = false;
                                             run.authFailure = false;
                                             run.lastHttpStatus = undefined;
                                             return true;
@@ -6815,6 +6862,7 @@ export class Threads {
                         },
                     });
 
+                    try {
                     for await (const event of events) {
                         if (event.type === 'thinking') {
                             this.pushThinkingChunk(run, event.value, { cumulative: true });
@@ -6969,6 +7017,23 @@ export class Threads {
                         if (compacted || replayUserTurns != null) {
                             partialNativeReplayUserTurns = Math.max(0, countUserRows(replay) - dropped) + 1 + steersDelivered;
                         }
+                    }
+                    } catch (nativeErr) {
+                        if (!recordedOpenCodeFailure && !signal.aborted && isOpenCodeFreeNativeTurn && isBuiltInProxyActive()) {
+                            const mihomo = getMihomoManager();
+                            if (mihomo) {
+                                const oc = classifyOpenCodeRotatableError({ endpoint: target.endpoint, error: nativeErr });
+                                if (oc.rotatable && (oc.kind === 'rate_limited' || oc.kind === 'geo_blocked' || oc.kind === 'dead')) {
+                                    const rawRoute = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                                    const builtinCfg = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
+                                    const resolved = resolveNativeOpenCodeNodeId(mihomo, rawRoute, builtinCfg);
+                                    if (resolved.nodeId) {
+                                        await mihomo.recordOpenCodeTurnFailure(resolved.nodeId, target.model, oc.kind, oc.cooldownUntil);
+                                    }
+                                }
+                            }
+                        }
+                        throw nativeErr;
                     }
                     signal.throwIfAborted();
                     rows.push(...attemptRows);

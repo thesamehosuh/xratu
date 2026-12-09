@@ -1938,14 +1938,29 @@ export class MihomoManager {
         }
     }
 
-    async recordOpenCodeTurnSuccess(nodeId: string | undefined, model: string | undefined, threadId: string): Promise<void> {
+    async recordOpenCodeTurnSuccess(
+        nodeId: string | undefined,
+        model: string | undefined,
+        threadId: string,
+        turnStartedAt?: number,
+    ): Promise<void> {
         const hunt = this.huntActivity;
         const slug = normalizeOpenCodeModelSlug(model);
         const clearWarning = hunt?.target === 'opencode'
             && (hunt.phase === 'exhausted' || hunt.phase === 'error')
             && hunt.model === slug && (!hunt.threadId || hunt.threadId === threadId);
         const node = nodeId === 'DIRECT' ? OPENCODE_DIRECT_CANDIDATE : this.getNodeById(nodeId);
-        const newCleanNode = node && this.reputation.getOpenCodeModelStatus(node.id, slug).status !== 'clean' ? node : undefined;
+        const existing = node ? this.reputation.getOpenCodeModelStatus(node.id, slug) : undefined;
+        // Never let an older concurrent turn's completion overwrite a newer failure/cooldown.
+        const newerFailureRecorded = Boolean(
+            existing
+            && existing.status !== 'clean'
+            && existing.status !== 'unknown'
+            && turnStartedAt !== undefined
+            && existing.lastTestedAt !== undefined
+            && existing.lastTestedAt > turnStartedAt,
+        );
+        const newCleanNode = node && existing?.status !== 'clean' && !newerFailureRecorded ? node : undefined;
         if (newCleanNode) this.reputation.markOpenCodeClean(newCleanNode.id, newCleanNode.server, undefined, undefined, slug);
         if (clearWarning) this.setHuntActivity(null);
         else if (newCleanNode) this.emitStatus();
@@ -1958,17 +1973,14 @@ export class MihomoManager {
         kind: 'rate_limited' | 'geo_blocked' | 'dead',
         cooldownUntil?: number,
     ): Promise<void> {
+        if (!nodeId) return;
         const slug = normalizeOpenCodeModelSlug(model);
         const nodes = this.allNodes();
         const candidatePool = [
             ...nodes.map((n) => ({ id: n.id, name: n.name, server: n.server, region: n.region, enabled: n.enabled })),
             { ...OPENCODE_DIRECT_CANDIDATE },
         ];
-        const failedNode = nodeId
-            ? candidatePool.find((n) => n.id === nodeId)
-            : (this.opencodeNodeId === 'DIRECT'
-                ? OPENCODE_DIRECT_CANDIDATE
-                : nodes.find((n) => n.id === (this.opencodeNodeId ?? this.activeNodeId)));
+        const failedNode = candidatePool.find((n) => n.id === nodeId);
         if (!failedNode) return;
         this.reputation.markOpenCodeFailed(
             failedNode.id,
