@@ -10,7 +10,9 @@ export function DesktopWorktreesSettings({
     language,
     project,
     snapshot,
+    desktopPrefs,
     onSnapshotChange,
+    onUpdateDesktopPrefs,
     onSavedToast,
     onOpenProject,
     onOpenWorkspace,
@@ -18,13 +20,15 @@ export function DesktopWorktreesSettings({
     language: Locale;
     project?: ProjectedProject;
     snapshot?: Snapshot;
+    desktopPrefs?: DesktopPrefs;
     onSnapshotChange: (next: Snapshot) => void;
+    onUpdateDesktopPrefs?: (patch: Partial<DesktopPrefs>) => Promise<void>;
     onSavedToast?: (message?: string) => void;
     onOpenProject: () => void;
     onOpenWorkspace?: () => void;
 }) {
     const labels = strings[language];
-    const prefs: DesktopPrefs = snapshot?.desktopPrefs ?? defaultDesktopPrefs;
+    const prefs: DesktopPrefs = desktopPrefs ?? snapshot?.desktopPrefs ?? defaultDesktopPrefs;
     const [prefixDraft, setPrefixDraft] = useState(prefs.worktreeBranchPrefix);
     const [saving, setSaving] = useState(false);
     const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([]);
@@ -61,6 +65,10 @@ export function DesktopWorktreesSettings({
         setSaving(true);
         setError(null);
         try {
+            if (onUpdateDesktopPrefs) {
+                await onUpdateDesktopPrefs(patch);
+                return;
+            }
             const reply = await window.workspace.saveDesktopPrefs({ ...prefs, ...patch });
             if (reply.status === 'ok') {
                 onSnapshotChange(reply.snapshot);

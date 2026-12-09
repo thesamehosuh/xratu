@@ -709,7 +709,9 @@ export function DesktopSettingsModal({
                         <DesktopBrowserSettings
                             language={language}
                             snapshot={snapshot}
+                            desktopPrefs={desktopPrefs}
                             onSnapshotChange={onSnapshotChange}
+                            onUpdateDesktopPrefs={(patch) => updateDesktopPrefs(patch, false)}
                             onSavedToast={notifySaved}
                         />
                     )}
@@ -732,7 +734,9 @@ export function DesktopSettingsModal({
                             language={language}
                             project={selectedProject}
                             snapshot={snapshot}
+                            desktopPrefs={desktopPrefs}
                             onSnapshotChange={onSnapshotChange}
+                            onUpdateDesktopPrefs={(patch) => updateDesktopPrefs(patch, false)}
                             onSavedToast={notifySaved}
                         />
                     )}
