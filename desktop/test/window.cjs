@@ -676,16 +676,13 @@ test('maintenance omits removed history and metadata controls; history service p
         const panel = await openDataSettings();
         await panel.getByText('Xratu 0.1.1', { exact: true }).waitFor();
         await panel.getByRole('button', { name: 'Check for updates', exact: true }).click();
-        const updatesDialog = page.getByRole('dialog', { name: 'App updates', exact: true });
-        await updatesDialog.waitFor();
-        await updatesDialog.getByText('Xratu 0.1.1', { exact: true }).waitFor();
-        await updatesDialog.getByRole('button', { name: 'Release page', exact: true }).waitFor();
+        assert.equal(await page.getByRole('dialog', { name: 'App updates', exact: true }).count(), 0);
+        assert.equal(await panel.getByRole('button', { name: 'Import extension history' }).count(), 0);
+        assert.equal(await panel.getByText('Runtime', { exact: true }).count(), 0);
+        assert.equal(await panel.getByText('License', { exact: true }).count(), 0);
         await page.keyboard.press('Escape');
-        await updatesDialog.waitFor({ state: 'hidden' });
-        const panelAfterUpdates = await openDataSettings();
-        assert.equal(await panelAfterUpdates.getByRole('button', { name: 'Import extension history' }).count(), 0);
-        assert.equal(await panelAfterUpdates.getByText('Runtime', { exact: true }).count(), 0);
-        assert.equal(await panelAfterUpdates.getByText('License', { exact: true }).count(), 0);
+        await panel.waitFor({ state: 'hidden' });
+        await page.locator('aside.desktop-sidebar .xratu-update-rail-btn').waitFor();
 
         await app.evaluate(({ dialog }, chosen) => {
             dialog.showOpenDialog = async (owner, options) => {
