@@ -1,6 +1,7 @@
 export { XratuClient, XratuMcpClient, XratuRunHandle } from './client.js';
 export {
     discoverRuntimeState,
+    localRuntimeHealthUrl,
     isProcessAlive,
     readLocalAuthSecret,
     resolveConnectionTarget,

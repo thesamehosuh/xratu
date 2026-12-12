@@ -46,6 +46,17 @@ function isLoopbackOrigin(origin: string): boolean {
     }
 }
 
+/** Health probes target the IPv4 loopback listener used by the local service. */
+export function localRuntimeHealthUrl(origin: string): string {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1'
+        || parsed.username || parsed.password || parsed.pathname !== '/'
+        || parsed.search || parsed.hash) throw new Error('Invalid local runtime origin');
+    const port = Number(parsed.port || '80');
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local runtime port');
+    return `http://127.0.0.1:${port}/v1/health`;
+}
+
 export async function discoverRuntimeState(dataDir?: string): Promise<XratuRuntimeState | undefined> {
     const dir = dataDir ? path.resolve(dataDir) : resolveDefaultXratuDataDir();
     try {

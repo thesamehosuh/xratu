@@ -164,3 +164,14 @@ test('runtime discovery rejects remote origins before health requests', async ()
     assert.equal((await discoverRuntimeState(dir)).origin, 'http://127.0.0.1:1234');
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
+
+
+test('local health probes accept only the literal loopback origin and a valid port', () => {
+  const { localRuntimeHealthUrl } = require('../out/index.js');
+  assert.equal(localRuntimeHealthUrl('http://127.0.0.1:1234'), 'http://127.0.0.1:1234/v1/health');
+  for (const origin of ['http://example.com:1234', 'http://localhost:1234', 'https://127.0.0.1:1234',
+    'http://127.0.0.1:0', 'http://127.0.0.1:99999', 'http://127.0.0.1:1234/private',
+    'http://user:secret@127.0.0.1:1234', 'http://127.0.0.1:1234/?token=secret', 'http://127.0.0.1:1234/#secret']) {
+    assert.throws(() => localRuntimeHealthUrl(origin));
+  }
+});
