@@ -10715,7 +10715,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   block-size: 16px;
 }
 
-.xratu-sidebar-settled-bar {
+:is(.xratu-sidebar-hermes-bar, .xratu-sidebar-settled-bar) {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -10731,8 +10731,8 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   transition: background-color 120ms ease, color 120ms ease;
 }
 
-.xratu-sidebar-settled-bar:hover,
-.xratu-sidebar-settled-bar.active {
+:is(.xratu-sidebar-hermes-bar, .xratu-sidebar-settled-bar):hover,
+:is(.xratu-sidebar-hermes-bar, .xratu-sidebar-settled-bar).active {
   background: color-mix(in srgb, var(--page-ink) 6%, transparent);
   color: var(--page-ink);
 }
@@ -10843,12 +10843,12 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 .xratu-onboarding-shell {
-  inline-size: min(100%, 580px);
+  inline-size: min(100%, clamp(680px, 60vw, 840px));
   margin-block: auto;
   margin-inline: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: clamp(16px, 2.8vh, 30px);
   animation: xratu-welcome-rise 220ms var(--xratu-ease-spring) both;
 }
 
@@ -10885,7 +10885,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font-size: 17px;
+  font-size: 21px;
   font-weight: 650;
   letter-spacing: -0.025em;
   color: var(--page-ink);
@@ -10899,8 +10899,8 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 .xratu-onboarding-logo-halo .desktop-welcome-logo {
-  inline-size: 28px;
-  block-size: 28px;
+  inline-size: 34px;
+  block-size: 34px;
   color: var(--surface-accent);
   opacity: 1;
 }
@@ -10926,7 +10926,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   border-radius: 6px;
   background: transparent;
   color: var(--page-muted);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   min-block-size: 26px;
   padding: 0 10px;
@@ -10964,7 +10964,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
-  font-size: 12.5px;
+  font-size: clamp(14px, 1.15vw, 16px);
   color: var(--page-muted);
 }
 
@@ -11040,7 +11040,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 
 .xratu-onboarding-heading h1 {
   margin: 0 0 6px;
-  font-size: 26px;
+  font-size: clamp(26px, 2.5vw, 36px);
   font-weight: 630;
   letter-spacing: -0.03em;
   line-height: 1.24;
@@ -11049,7 +11049,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 
 .xratu-onboarding-heading p {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 16px;
   line-height: 1.55;
   color: var(--page-muted);
 }
@@ -11057,7 +11057,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 .xratu-onboarding-paths {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: clamp(9px, 1.6vh, 16px);
 }
 
 .desktop-app .xratu-onboarding-path {
@@ -11067,7 +11067,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   gap: 14px;
   inline-size: 100%;
   min-block-size: 64px;
-  padding: 13px 16px;
+  padding: clamp(13px, 2.2vh, 24px) clamp(14px, 1.7vw, 26px);
   text-align: start;
   color: var(--page-ink);
   background: color-mix(in srgb, var(--page-ink) 4%, transparent);
@@ -11101,8 +11101,8 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 .xratu-onboarding-path-icon {
   display: grid;
   place-items: center;
-  inline-size: 38px;
-  block-size: 38px;
+  inline-size: clamp(38px, 3.6vw, 50px);
+  block-size: clamp(38px, 3.6vw, 50px);
   --provider-icon-size: 22px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--page-ink) 6%, transparent);
@@ -11128,20 +11128,20 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 14px;
+  font-size: clamp(16px, 1.3vw, 19px);
   font-weight: 600;
   color: var(--page-ink);
 }
 
 .xratu-onboarding-path-copy > span {
-  font-size: 12.5px;
+  font-size: clamp(14px, 1.15vw, 16px);
   font-weight: 400;
   color: var(--page-muted);
   line-height: 1.45;
 }
 
 .xratu-onboarding-rec {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--surface-accent);
   background: color-mix(in srgb, var(--surface-accent) 14%, transparent);
@@ -12335,7 +12335,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   inline-size: min(288px, calc(100vw - 20px));
   max-inline-size: calc(100vw - 20px);
   max-block-size: min(380px, calc(100vh - 40px));
-  overflow: hidden;
+  overflow: clip;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -12347,20 +12347,46 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   -webkit-backdrop-filter: blur(26px) saturate(145%);
   box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);
   color: var(--page-ink);
-  z-index: 260;
+  z-index: 285;
 }
 
 .xratu-proxy-popover.has-nodes {
   inline-size: min(540px, calc(100vw - 20px));
   display: grid;
-  grid-template-columns: minmax(195px, 220px) minmax(0, 1fr);
+  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 10px;
   align-items: stretch;
 }
 
+/* The route controls size the desktop popover. Only the node list grows and scrolls. */
+.xratu-proxy-popover.has-nodes:not(.is-compact) .xratu-proxy-pop-right {
+  contain: size;
+}
+
 .xratu-proxy-popover.has-nodes.is-compact {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, max-content) minmax(150px, 1fr);
+  gap: 6px;
+}
+
+.xratu-proxy-popover.has-nodes.is-compact .xratu-proxy-pop-quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.xratu-proxy-popover.has-nodes.is-compact .xratu-proxy-pop-left {
+  gap: 3px;
+}
+
+.xratu-proxy-popover.has-nodes.is-compact .xratu-proxy-pop-option {
+  padding-block: 4px;
+}
+
+.xratu-proxy-popover.has-nodes.is-compact .xratu-smart-controls {
+  padding-block-start: 0;
+  border: 0;
 }
 
 .xratu-proxy-popover.has-nodes.is-compact .xratu-proxy-pop-right {
@@ -12423,26 +12449,12 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 .xratu-proxy-pop-right {
   display: flex;
   flex-direction: column;
+  overflow: clip;
   gap: 6px;
   min-inline-size: 0;
   min-block-size: 0;
   padding-inline-start: 10px;
   border-inline-start: 1px solid var(--page-line);
-}
-
-@media (max-width: 620px) {
-  .xratu-proxy-popover.has-nodes {
-    inline-size: min(340px, 90vw);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .xratu-proxy-pop-right {
-    padding-inline-start: 0;
-    padding-block-start: 8px;
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--page-line);
-  }
 }
 
 .xratu-proxy-pop-head {
@@ -12499,7 +12511,6 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-block-start: auto;
   padding-block-start: 4px;
   border-block-start: 1px solid color-mix(in srgb, var(--vscode-widget-border) 75%, transparent);
 }
@@ -12512,8 +12523,15 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-block-size: 170px;
+  max-block-size: 310px;
+  min-block-size: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.xratu-proxy-pop-node {
+  flex: 0 0 auto;
 }
 
 .xratu-proxy-node-left {
@@ -12547,6 +12565,8 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 }
 
 .xratu-proxy-ms {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--surface-accent);
 }
@@ -12555,6 +12575,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   color: var(--vscode-editorWarning-foreground, #f59e0b);
 }
 
+.xratu-proxy-ms.is-neutral,
 .xratu-proxy-ms.is-timeout {
   color: var(--vscode-descriptionForeground);
   opacity: 0.78;
@@ -12843,6 +12864,9 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 }
 
 .xratu-proxy-node-bench {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  contain: paint;
   max-block-size: 420px;
   overflow-y: auto;
 }
@@ -14138,7 +14162,6 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 
 /* ── OpenCode Free Onboarding Preset & Single-Step Minimal Wizard (Dark + Light) ── */
 .xratu-onboarding-shell.is-free-preset {
-  inline-size: min(100%, 540px);
   gap: 24px;
 }
 
@@ -14182,12 +14205,12 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   align-items: center;
   gap: 22px;
   inline-size: 100%;
-  max-inline-size: 420px;
+  max-inline-size: 600px;
   animation: xratu-welcome-rise 180ms var(--xratu-ease-spring) both;
 }
 
 .xratu-free-stage.is-wide {
-  max-inline-size: 500px;
+  max-inline-size: 720px;
 }
 
 .xratu-free-stage-head {
@@ -14200,7 +14223,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 
 .xratu-free-stage-head h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: clamp(26px, 2.5vw, 36px);
   font-weight: 640;
   letter-spacing: -0.03em;
   line-height: 1.22;
@@ -14209,7 +14232,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 
 .xratu-free-stage-head p {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 16px;
   line-height: 1.5;
   color: var(--page-muted);
 }
@@ -14259,7 +14282,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   border-radius: 999px;
   background: color-mix(in srgb, var(--page-ink) 6%, transparent);
   color: var(--page-muted);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
 }
 
@@ -14286,13 +14309,13 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-inline-size: 224px;
+  min-inline-size: min(280px, 100%);
   max-inline-size: 100%;
-  block-size: 40px;
-  min-block-size: 40px;
+  block-size: 46px;
+  min-block-size: 46px;
   padding: 0 22px;
   border-radius: 10px;
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -14303,16 +14326,16 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-inline-size: 224px;
+  min-inline-size: min(280px, 100%);
   max-inline-size: 100%;
-  block-size: 38px;
+  block-size: 44px;
   padding: 0 20px;
   border: 0;
   border-radius: 10px;
   background: color-mix(in srgb, var(--page-ink) 6%, transparent);
   color: var(--page-ink);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 520;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -14339,7 +14362,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   background: transparent;
   color: var(--page-muted);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: clamp(14px, 1.15vw, 16px);
   font-weight: 500;
   cursor: pointer;
   transition: color 120ms ease, background-color 120ms ease;
@@ -14352,7 +14375,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 
 .xratu-free-btn-link.is-compact {
   padding: 3px 8px;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .xratu-free-btn-link:disabled {
@@ -14373,7 +14396,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: 14px;
   color: var(--page-muted);
 }
 
@@ -14426,14 +14449,14 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 .xratu-free-paste-row input {
   flex: 1 1 auto;
   min-inline-size: 0;
-  block-size: 34px;
+  block-size: 40px;
   padding: 0 10px;
   border: 0 !important;
   border-radius: 8px;
   background: transparent !important;
   box-shadow: none !important;
   color: var(--page-ink);
-  font-size: 12.5px;
+  font-size: clamp(14px, 1.15vw, 16px);
 }
 
 .xratu-free-paste-row input:focus {
@@ -14447,14 +14470,14 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  block-size: 32px;
+  block-size: 40px;
   padding: 0 12px;
   border: 0;
   border-radius: 8px;
   background: var(--surface-accent);
   color: var(--xratu-accent-ink, #ffffff);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
@@ -14489,7 +14512,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   gap: 8px;
   padding: 6px 8px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: clamp(14px, 1.15vw, 16px);
   color: var(--page-ink);
   cursor: pointer;
 }
@@ -14505,7 +14528,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 }
 
 .xratu-free-inline-msg {
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.45;
   padding: 7px 12px;
   border-radius: 9px;
@@ -14544,14 +14567,14 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-block-size: 40px;
+  min-block-size: 46px;
   padding: 8px 12px;
   border-radius: 10px;
   border: 0;
   background: color-mix(in srgb, var(--page-ink) 4%, transparent);
   color: var(--page-ink);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: clamp(14px, 1.15vw, 16px);
   text-align: start;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -14581,7 +14604,7 @@ body .workbench.desktop-app[data-color-scheme="light"] {
 }
 
 .xratu-free-model-win {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--page-muted);
   flex-shrink: 0;
 }
@@ -14650,16 +14673,6 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   align-items: center;
   gap: 6px;
   min-inline-size: 0;
-}
-
-.xratu-smart-auto-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 8px;
-  font-size: 12px;
-  color: var(--page-muted);
 }
 
 .xratu-smart-filter-bar {
@@ -15050,14 +15063,14 @@ body .workbench.desktop-app[data-color-scheme="light"] {
     padding-block: 7px;
   }
 }
-.conversation-panel:not(.empty-conversation) .input-bar:is(:not(.compose-dock:focus-within .input-bar):not(.menu-open):not(.composer-hold-open):not(:has(.is-proxy-pop-open)), .attachment-menu-collapsed):not(:has(.has-attachments, .is-editing, .composer-edit-banner)) .composer-suggestion-overlay {
+.conversation-panel.is-reading-history:not(.empty-conversation) .input-bar:not(.menu-open):not(:has(.is-proxy-pop-open)):not(:has(.has-attachments, .is-editing, .composer-edit-banner)) .composer-suggestion-overlay {
   display: flex;
   align-items: center;
   padding-block: calc((var(--composer-resting-height) - var(--xratu-fs-prose) * 1.75) / 2);
   padding-inline: 2px;
   white-space: nowrap;
 }
-.conversation-panel:not(.empty-conversation) .input-bar:is(:not(.compose-dock:focus-within .input-bar):not(.menu-open):not(.composer-hold-open):not(:has(.is-proxy-pop-open)), .attachment-menu-collapsed):not(:has(.has-attachments, .is-editing, .composer-edit-banner)) .composer-suggestion-text {
+.conversation-panel.is-reading-history:not(.empty-conversation) .input-bar:not(.menu-open):not(:has(.is-proxy-pop-open)):not(:has(.has-attachments, .is-editing, .composer-edit-banner)) .composer-suggestion-text {
   overflow: hidden;
   text-overflow: ellipsis;
   min-inline-size: 0;

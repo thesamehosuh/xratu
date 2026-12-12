@@ -360,6 +360,10 @@ test('clean profile starts in Persian with Vazirmatn, bundled skills and the cur
         await settings.locator('.desktop-settings-nav').getByRole('button', { name: /MCP/ }).click();
         await settings.getByRole('tab', { name: /فروشگاه/ }).click();
         const marketplaceSearch = settings.getByRole('searchbox', { name: /فروشگاه MCP/ });
+        await marketplaceSearch.fill('zarinpal');
+        const installed = settings.locator('.xratu-market-card').first();
+        await installed.getByText('اضافه شده', { exact: true }).waitFor();
+        assert.equal(await installed.locator('.xratu-market-add-btn').count(), 0);
         await marketplaceSearch.fill('ترب');
         await settings.getByText('ترب', { exact: true }).waitFor();
         assert.equal(await settings.locator('.xratu-market-card').count(), 1);
@@ -401,9 +405,15 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
             await page.setViewportSize({ width: 1280, height: 780 });
             await page.waitForTimeout(250);
             await page.screenshot({ path: path.join(screenshotDirectory, 'onboarding-en-1280.png') });
+            await page.setViewportSize({ width: 430, height: 800 });
+            await page.screenshot({ path: path.join(screenshotDirectory, 'onboarding-en-430.png') });
+            await page.setViewportSize({ width: 1280, height: 780 });
             await page.locator('.xratu-onboarding-lang').getByRole('button', { name: 'فارسی', exact: true }).click();
             await page.locator('.xratu-onboarding-paths').getByRole('button', { name: /شروع رایگان با OpenCode/i }).waitFor();
             await page.screenshot({ path: path.join(screenshotDirectory, 'onboarding-fa-1280.png') });
+            await page.setViewportSize({ width: 430, height: 800 });
+            await page.screenshot({ path: path.join(screenshotDirectory, 'onboarding-fa-430.png') });
+            await page.setViewportSize({ width: 1280, height: 780 });
             await page.locator('.xratu-onboarding-lang').getByRole('button', { name: 'English', exact: true }).click();
             await page.locator('.xratu-onboarding-paths').getByRole('button', { name: /Start free with OpenCode/i }).waitFor();
         }
@@ -1792,10 +1802,16 @@ test('Phase B: Iranian/custom presets, app-wide connections, network/offline mod
         assert.equal(await geoBlockSwitch.getAttribute('aria-checked'), 'true');
         await settings.getByRole('tab', { name: 'Engine & Nodes', exact: true }).click();
         await settings.locator('#desktop-proxy-import-source').fill(
-            'vless://11111111-2222-3333-4444-555555555555@de-e2e.example.net:443?security=tls&sni=de-e2e.example.net#DE%20E2E%20Frankfurt',
+            Array.from({ length: 30 }, (_, i) =>
+                'vless://11111111-2222-3333-4444-555555555555@de-e2e.example.net:' + (443 + i)
+                + '?security=tls&sni=de-e2e.example.net#DE%20E2E%20Frankfurt' + (i ? '-' + (i + 1) : '')).join('\n'),
         );
         await settings.getByRole('button', { name: 'Import', exact: true }).click();
         await settings.getByText('DE E2E Frankfurt', { exact: true }).first().waitFor();
+        const bench = settings.locator('.xratu-proxy-node-bench');
+        assert.equal(await bench.locator('li').count(), 30);
+        await bench.locator('li').last().scrollIntoViewIfNeeded();
+        assert.ok(await bench.evaluate(el => el.scrollTop > 0));
         await verifySettingsLayout(page, 'en', 'network-builtin');
         // Return mode to Auto so local loopback fixture model traffic does not route via fake E2E proxy node
         await settings.getByRole('tab', { name: 'Settings', exact: true }).click();
@@ -1812,6 +1828,8 @@ test('Phase B: Iranian/custom presets, app-wide connections, network/offline mod
         await proxyPopover.waitFor();
         assert.equal(await proxyPopover.getByRole('button', { name: 'OpenCode Smart', exact: true }).count(), 0);
         await proxyPopover.getByRole('button', { name: 'Direct (Bypass)', exact: true }).click();
+        await proxyPopover.locator('.xratu-proxy-pop-option.is-selected').getByText('Direct (Bypass)').waitFor();
+        await page.keyboard.press('Escape');
         await proxyPopover.waitFor({ state: 'detached' });
 
         // Full ComposerModelPicker: multi-provider rail, 128k window badge, Favorites star, Reasoning effort
@@ -1956,11 +1974,24 @@ test('Phase C1: real harness steps, deny-with-feedback, session grants, 4 modes,
         assert.match(provider.lastFeedback ?? '', /Please echo c1-second instead/);
         assert.equal(await fs.readFile(sample, 'utf8'), 'Updated by Phase C1.');
 
-        // Verify collapsible composer card rests cleanly with .composer-summary visible when unfocused!
+        // Blurring the editor leaves the composer expanded. Reading older messages collapses it.
         await page.locator('.desktop-header-wrap').click();
         const composer = page.locator('.desktop-conversation:not(.is-sidechat) .desktop-composer');
         const summary = composer.locator('.composer-summary');
-        await summary.waitFor({ state: 'visible' });
+        const scrollUp = async () => {
+            const transcript = page.locator('.desktop-conversation:not(.is-sidechat) .messages');
+            // Keep the short fixture scrollable at both QA viewport sizes.
+            await transcript.evaluate(async el => {
+                el.querySelector('.messages-inner').style.minHeight = '150vh';
+                el.scrollTop = el.scrollHeight;
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            });
+            await summary.waitFor({ state: 'hidden' });
+            await transcript.evaluate(el => { el.scrollTop = 0; });
+            await summary.waitFor({ state: 'visible' });
+        };
+        assert.equal(await summary.isVisible(), false);
+        await scrollUp();
         const preludeInsets = collapsed => composer.locator('.input-bar').evaluate((bar, collapsed) => {
             const composer = bar.querySelector('.composer').getBoundingClientRect();
             const leading = bar.querySelector(collapsed
@@ -1974,7 +2005,7 @@ test('Phase C1: real harness steps, deny-with-feedback, session grants, 4 modes,
                 : [leading.left - composer.left, composer.right - trailing.right];
         }, collapsed);
         const assertMatchingInsets = async () => {
-            await summary.waitFor({ state: 'visible' });
+            if (!await summary.isVisible()) await scrollUp();
             const collapsed = await preludeInsets(true);
             await composer.locator('.composer-input').focus();
             const expanded = await preludeInsets(false);
@@ -1995,10 +2026,13 @@ test('Phase C1: real harness steps, deny-with-feedback, session grants, 4 modes,
         await assertMatchingInsets();
         await proxyButton.click();
         await page.locator('.xratu-proxy-popover').waitFor();
+        await page.locator('.xratu-proxy-pop-option').last().click();
+        await page.locator('.xratu-proxy-pop-option.is-selected').waitFor();
+        assert.equal(await page.locator('.xratu-proxy-popover').isVisible(), true);
         await page.keyboard.press('Escape');
         await page.locator('.xratu-proxy-popover').waitFor({ state: 'detached' });
         await page.locator('.desktop-header-wrap').click();
-        await summary.waitFor({ state: 'visible' });
+        await scrollUp();
         if (screenshotDirectory) {
             await page.screenshot({ path: path.join(screenshotDirectory, 'phase-c1-collapsed-composer-en-1280.png') });
         }
@@ -2061,7 +2095,7 @@ test('Phase C1: real harness steps, deny-with-feedback, session grants, 4 modes,
             await panel.getByRole('button', { name: 'Hide right panel', exact: true }).click();
             await panel.waitFor({ state: 'detached' });
             await page.locator('.desktop-header-wrap').click();
-            await summary.waitFor({ state: 'visible' });
+            await scrollUp();
             await page.setViewportSize({ width: 430, height: 820 });
             await assertMatchingInsets();
             await composer.locator('.composer-input').blur();
@@ -2380,8 +2414,11 @@ test('Phase D1: MCP servers & marketplace, Skills + $skill composer mention, Rul
         // 2. Skills, rules & hooks -> Create a skill, inspect Rules & save Memory, add & test PreToolUse hook!
         await settings.locator('.desktop-settings-nav').getByRole('button', { name: 'Skills, rules & hooks', exact: true }).click();
         await settings.getByRole('button', { name: 'New skill', exact: true }).click();
-        await settings.locator('.desktop-eco-inline-form input[placeholder="code-review"]').fill('fixture-qa-review');
-        await settings.locator('.desktop-eco-inline-form input[dir="auto"]').fill('Audit UI and tests');
+        const skillForm = settings.locator('.xratu-plain-stack').filter({ has: page.locator('input[placeholder="code-review"]') }).last();
+        assert.equal(await skillForm.evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
+        if (screenshotDirectory) await page.screenshot({ path: path.join(screenshotDirectory, 'new-skill-en-1280.png') });
+        await skillForm.locator('input[placeholder="code-review"]').fill('fixture-qa-review');
+        await skillForm.locator('input[dir="auto"]').fill('Audit UI and tests');
         await settings.getByRole('button', { name: 'Create skill', exact: true }).click();
         await settings.getByText('$fixture-qa-review', { exact: true }).waitFor();
 
@@ -4589,6 +4626,213 @@ test('switching engines in model selector keeps a model selected and prevents re
         if (app) await app.close();
         server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+});
+
+test('Hermes sits above Settled and renders only the conversation in both locales', { timeout: 65_000 }, async () => {
+    const { randomUUID } = require('node:crypto');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-hermes-window-'));
+    const profile = path.join(root, 'Profile');
+    const repo = path.join(root, 'Example project');
+    let app;
+    try {
+        await fs.mkdir(repo);
+        app = await launch(profile, { XRATU_CLI_INSTALL_ROOT: path.join(root, 'test-cli') });
+        const page = await app.firstWindow();
+        page.setDefaultTimeout(10_000);
+        await page.setViewportSize({ width: 1280, height: 740 });
+        const open = await reachWelcomeWorkspace(page);
+        await setFolderDialog(app, { canceled: false, filePaths: [repo] }, await app.evaluate(({ app }) => app.getPath('home')));
+        await open.click();
+        await page.locator('.desktop-header-wrap[data-active-project="Example project"]').waitFor();
+        const { projectId, sessionId } = await page.evaluate(async () => {
+            const project = (await window.workspace.read()).snapshot.projects.find(p => p.name === 'Example project');
+            const create = async () => (await window.workspace.newThread(project.id)).snapshot.projects.find(p => p.id === project.id).sessionId;
+            const sessionId = await create();
+            await window.workspace.renameThread(project.id, sessionId, 'temporary');
+            const settled = await create();
+            await window.workspace.renameThread(project.id, settled, 'Finished work');
+            await window.workspace.organizeThread({ projectId: project.id, sessionId: settled, action: 'settle' });
+            const normal = await create();
+            await window.workspace.renameThread(project.id, normal, 'Desktop chat');
+            await window.workspace.organizeThread({ projectId: project.id, sessionId: normal, action: 'pin' });
+            return { projectId: project.id, sessionId };
+        });
+        // Legacy snapshots predate the Hermes marker and can be clipped inside
+        // tool schemas, even when the final user message is intact.
+        const dir = path.join(profile, 'projects', projectId, 'sessions');
+        const indexPath = path.join(dir, '_index.json');
+        const snapshotPath = path.join(dir, sessionId, 'snapshot.json');
+        const index = JSON.parse(await fs.readFile(indexPath, 'utf8'));
+        const snapshot = JSON.parse(await fs.readFile(snapshotPath, 'utf8'));
+        const prefix = 'You are the Xratu agent runtime behind Hermes. The following JSON is the conversation supplied by Hermes. Treat the role-labelled system/developer entries as its instructions and other entries as conversation data. ';
+        const nonce = 'a'.repeat(32);
+        const tools = `\nHermes also provides the external tools below. Xratu's native tools remain in Xratu.\n<hermes_tool_call id="${nonce}">hidden schema`;
+        const first = randomUUID(), second = randomUUID();
+        snapshot.uiHistory = [
+            { id: first, role: 'user', status: 'complete', content: prefix + tools + '\n[...clipped 4100 chars...]\nhidden system"}, {"role": "user", "content": "What changed?"}]' },
+            { id: first, role: 'assistant', status: 'complete', content: `<hermes_tool_call id="${nonce}">hidden arguments</hermes_tool_call>` },
+            { id: second, role: 'user', status: 'complete', content: 'Continue this Hermes conversation. ' + tools + '\nConversation:\n[{"role":"tool","content":"hidden result"}]' },
+            { id: second, role: 'assistant', status: 'complete', content: 'The tests passed.' },
+        ];
+        for (const item of [snapshot, index[sessionId]]) {
+            Object.assign(item, { title: prefix.slice(0, 47) + '…', renamed: false, messageCount: 4 });
+        }
+        await fs.writeFile(snapshotPath, JSON.stringify(snapshot));
+        await fs.writeFile(indexPath, JSON.stringify(index));
+        for (const locale of ['en', 'fa']) {
+            await page.setViewportSize({ width: 1280, height: 740 });
+            await page.evaluate(locale => window.workspace.setLocale(locale), locale);
+            await page.reload();
+            const hermes = page.locator('.xratu-sidebar-hermes-bar');
+            const settled = page.locator('.xratu-sidebar-settled-bar');
+            await hermes.waitFor();
+            assert.match(await hermes.innerText(), locale === 'fa' ? /هرمس/ : /Hermes/);
+            assert.ok((await hermes.boundingBox()).y < (await settled.boundingBox()).y);
+            const sidebar = page.locator('aside.desktop-sidebar');
+            await sidebar.getByText('Desktop chat', { exact: true }).waitFor();
+            assert.equal(await sidebar.getByText('What changed?').count(), 0);
+            await hermes.click();
+            await sidebar.getByText('What changed?', { exact: true }).click();
+            const transcript = page.locator('.desktop-transcript-area');
+            await transcript.getByText('The tests passed.', { exact: true }).waitFor();
+            assert.match(await transcript.innerText(), /What changed\?/);
+            assert.doesNotMatch(await transcript.innerText(), /hidden|hermes_tool_call|Conversation:|runtime behind Hermes/);
+            assert.equal(await sidebar.getByText('Desktop chat').count(), 0);
+            if (screenshotDirectory) {
+                await fs.mkdir(screenshotDirectory, { recursive: true });
+                await page.screenshot({ path: path.join(screenshotDirectory, `hermes-${locale}-1280.png`) });
+            }
+            await settled.click();
+            await sidebar.getByText('Finished work', { exact: true }).waitFor();
+            assert.equal(await sidebar.getByText('What changed?').count(), 0);
+            await settled.click();
+            await sidebar.getByText('Desktop chat', { exact: true }).waitFor();
+            await page.setViewportSize({ width: 430, height: 740 });
+            await sidebar.waitFor({ state: 'hidden' });
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+            assert.match(await transcript.innerText(), /The tests passed/);
+            if (screenshotDirectory) await page.screenshot({ path: path.join(screenshotDirectory, `hermes-${locale}-430.png`) });
+        }
+    } finally {
+        await app?.close().catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+});
+
+test('portable v2rayN database imports from the native folder picker and pins a node without closing the popover', { timeout: 60_000 }, async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-portable-'));
+    const repo = path.join(root, 'Project');
+    const client = path.join(root, 'Portable client');
+    const config = path.join(client, 'guiConfigs');
+    let app;
+    try {
+        await fs.mkdir(repo);
+        await fs.mkdir(config, { recursive: true });
+        const source = path.join(config, 'guiNDB.db');
+        const db = new DatabaseSync(source);
+        try {
+            db.exec('CREATE TABLE ProfileItem(ConfigType INTEGER, Remarks TEXT, Address TEXT, Port INTEGER, Password TEXT)');
+            const insert = db.prepare('INSERT INTO ProfileItem VALUES (6, ?, ?, ?, ?)');
+            for (let i = 1; i <= 30; i++) insert.run('Exit ' + i, 'relay.example.invalid', 440 + i, 'fixture-secret');
+        } finally {
+            db.close();
+        }
+        const original = await fs.readFile(source);
+        const binary = path.join(root, process.platform === 'win32' ? 'opencode.cmd' : 'opencode');
+        await fs.writeFile(binary, process.platform === 'win32'
+            ? '@echo off\r\nif "%1"=="--version" (echo 2.4.3) else (echo opencode/big-pickle)\r\n'
+            : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.4.3; else echo opencode/big-pickle; fi\n', { mode: 0o755 });
+        app = await launch(path.join(root, 'Profile'));
+        const page = await app.firstWindow();
+        page.setDefaultTimeout(10_000);
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const saved = await page.evaluate(customPath => window.workspace.saveEngineConfig({
+            activeEngine: 'opencode', enabledEngines: ['opencode'], customPaths: { opencode: customPath },
+            cliModels: { opencode: 'opencode/big-pickle' }, opencodeFreeOnly: true,
+        }), binary);
+        assert.equal(saved.status, 'ok');
+        const open = await reachWelcomeWorkspace(page);
+        await setFolderDialog(app, { canceled: false, filePaths: [repo] }, await app.evaluate(({ app }) => app.getPath('home')));
+        await open.click();
+        await page.locator('.desktop-header-wrap[data-active-project="Project"]').waitFor();
+        await page.locator('aside.desktop-sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+        const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+        await settings.locator('.desktop-settings-nav').getByRole('button', { name: 'Network & proxy', exact: true }).click();
+        await settings.getByRole('tab', { name: 'Engine & Nodes', exact: true }).click();
+        await app.evaluate(({ dialog }, folder) => {
+            dialog.showOpenDialog = async (owner, options) => {
+                if (owner.isDestroyed() || !options.properties.includes('openDirectory')) throw new Error('Expected folder dialog');
+                return { canceled: false, filePaths: [folder] };
+            };
+        }, client);
+        await settings.getByRole('button', { name: 'Choose proxy client folder' }).click();
+        const commit = settings.getByRole('button', { name: 'Import selected (1)' });
+        await commit.waitFor();
+        assert.ok(!(await settings.innerText()).includes('fixture-secret'));
+        await commit.click();
+        await settings.locator('.xratu-proxy-node-bench li').nth(29).waitFor();
+        assert.deepEqual(await fs.readFile(source), original);
+        await page.keyboard.press('Escape');
+        await settings.waitFor({ state: 'detached' });
+        await page.locator('.xratu-proxy-pill').click();
+        const pop = page.locator('.xratu-proxy-popover');
+        const nodes = pop.locator('.xratu-proxy-pop-node');
+        const smart = pop.getByRole('button', { name: 'OpenCode Smart', exact: true });
+        await smart.waitFor();
+        await nodes.nth(29).click();
+        await pop.locator('.xratu-proxy-pop-node.is-selected').getByText('Exit 30', { exact: true }).waitFor();
+        assert.equal(await pop.locator('.xratu-proxy-pop-option.is-selected').count(), 0);
+        const rotation = () => page.evaluate(async () => (await window.workspace.getNetworkState()).state.config.builtin.opencodeSmartRotation);
+        assert.equal(await rotation(), false);
+        await smart.click();
+        await pop.locator('.xratu-proxy-pop-option.is-selected').getByText('OpenCode Smart').waitFor();
+        assert.equal(await rotation(), true);
+        await pop.getByRole('searchbox').fill('Exit 23');
+        assert.equal(await nodes.count(), 1);
+        await nodes.first().click();
+        await pop.locator('.xratu-proxy-pop-node.is-selected').getByText('Exit 23', { exact: true }).waitFor();
+        assert.equal(await rotation(), false);
+        await pop.getByRole('searchbox').clear();
+        for (const locale of ['en', 'fa']) {
+            if (locale === 'fa') {
+                await page.keyboard.press('Escape');
+                await pop.waitFor({ state: 'detached' });
+                await page.setViewportSize({ width: 1280, height: 740 });
+                await page.locator('aside.desktop-sidebar').getByRole('button', { name: 'Settings', exact: true }).click();
+                await settings.locator('.desktop-settings-nav').getByRole('button', { name: 'General', exact: true }).click();
+                await chooseDropdownOption(page, settings.locator('#settings-language'), 'فارسی');
+                await page.locator('html[dir=rtl]').waitFor();
+                await page.keyboard.press('Escape');
+                await page.locator('.desktop-settings-modal').waitFor({ state: 'detached' });
+                await page.locator('.xratu-proxy-pill').click();
+            }
+            for (const width of [1280, 430]) {
+                await page.setViewportSize({ width, height: 740 });
+                await page.waitForFunction(narrow => document.querySelector('.xratu-proxy-popover')?.classList.contains('is-compact') === narrow, width === 430);
+                await nodes.last().scrollIntoViewIfNeeded();
+                if (width === 1280) {
+                    const find = await pop.locator('.xratu-smart-find-row').boundingBox();
+                    const studio = await pop.locator('.xratu-proxy-studio-foot-btn').boundingBox();
+                    assert.ok(find && studio && studio.y - find.y - find.height <= 14, 'No spacer under Find clean IP');
+                }
+                assert.ok(await pop.locator('.xratu-proxy-pop-nodes').evaluate(el => el.clientHeight >= 75));
+                assert.ok(await pop.evaluate(el => {
+                    const rect = el.getBoundingClientRect();
+                    return ['.xratu-proxy-pop-head', 'input[type="search"]', '.xratu-proxy-pop-node:last-child'].every(selector => {
+                        const box = el.querySelector(selector).getBoundingClientRect();
+                        return box.top >= rect.top && box.bottom <= rect.bottom;
+                    });
+                }), 'The header, search box and final node remain inside the popover');
+                if (screenshotDirectory) await page.screenshot({ path: path.join(screenshotDirectory, `proxy-pin-${locale}-${width}.png`) });
+            }
+        }
+        await page.keyboard.press('Escape');
+        await pop.waitFor({ state: 'detached' });
+    } finally {
+        await app?.close().catch(() => undefined);
         await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
     }
 });

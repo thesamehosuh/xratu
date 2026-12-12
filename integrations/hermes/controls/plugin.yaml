@@ -1,0 +1,7 @@
+name: xratu-controls
+version: 0.1.2
+description: Xratu proxy picker for Hermes CLI, Telegram, Discord and other clients
+author: Xratu
+license: Apache-2.0
+provides_middleware:
+  - llm_request

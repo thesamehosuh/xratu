@@ -260,6 +260,7 @@ function isAllowedUnderPlanMode(cmd: Command): boolean {
 export interface ExternalApiServerHost {
     readonly dataDir: string;
     readonly headless?: boolean;
+    readonly nativeHostPid?: number;
     handle(command: Command, external?: ExternalCallContext): Promise<Reply>;
     subscribeEvents(listener: (event: ServiceEvent) => void): () => void;
     getCurrentEventSeq(): number;
@@ -618,7 +619,9 @@ export class ExternalApiServer {
                 version: APP_VERSION,
                 pid: process.pid,
                 headless: Boolean(this.host.headless),
+                ...(this.host.nativeHostPid ? { nativeHostPid: this.host.nativeHostPid } : {}),
                 currentSeq: this.host.getCurrentEventSeq(),
+                apiFeatures: ['detachedThreads'],
                 capabilities: this.host.getCapabilities(),
             });
             return;
@@ -821,7 +824,7 @@ export class ExternalApiServer {
                 return;
             }
             let cmd: Command = parsed.data;
-            if (BLOCKED_EXTERNAL_RPC_COMMANDS.has(cmd.type)) {
+            if (BLOCKED_EXTERNAL_RPC_COMMANDS.has(cmd.type) || (cmd.type === 'proxyScanExternalClients' && cmd.clientFolder)) {
                 sendJson(res, 403, {
                     error: 'command_not_allowed',
                     message: `Command "${cmd.type}" is not permitted over external HTTP RPC.`,

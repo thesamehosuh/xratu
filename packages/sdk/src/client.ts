@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { resolveConnectionTarget } from './discovery.js';
 import { openXratuEventStream } from './sse.js';
+import type {
+    XratuNetworkConfig, XratuNetworkState, XratuProxyStatus, XratuProxyRoute,
+    XratuProxySubsystem, XratuProxyTestOptions, XratuProxyFindOptions,
+} from './proxy-types.js';
 import {
     XratuApiError,
     type XratuCommand,
@@ -120,8 +124,10 @@ export class XratuRunHandle {
     }
 
     /**
-     * Waits until the run finishes, pauses for approval/question, or hits timeoutMs.
+     * Waits until the run finishes, pauses for approval/question/secret, or hits timeoutMs.
      * If `onApproval` was supplied in `run()`, pending approvals are handled automatically.
+     * A lost event-history gap throws `event_gap` with the latest thread and recovery cursor
+     * when the run is still active; a terminal snapshot is returned normally.
      */
     async wait(opts?: {
         timeoutMs?: number;
@@ -133,6 +139,7 @@ export class XratuRunHandle {
         const handledApprovals = new Set<string>();
 
         const classify = async (thread: XratuThreadSnapshot): Promise<XratuRunWaitResult | undefined> => {
+            if (thread.projectId !== this.projectId || thread.sessionId !== this.sessionId) return undefined;
             // Match active run strictly by this.runId so stale runs on the same thread never collide.
             if (thread.run?.id === this.runId) {
                 if (thread.run.pendingApproval) {
@@ -171,6 +178,17 @@ export class XratuRunHandle {
                         pendingQuestion: thread.run.pendingQuestion,
                     };
                 }
+                if (thread.run.pendingSecretRequest) {
+                    return {
+                        outcome: 'needs_secret',
+                        projectId: this.projectId,
+                        sessionId: this.sessionId,
+                        runId: this.runId,
+                        text: thread.run.text,
+                        thread,
+                        pendingSecretRequest: thread.run.pendingSecretRequest,
+                    };
+                }
                 return undefined;
             }
 
@@ -199,6 +217,7 @@ export class XratuRunHandle {
         };
 
         const initial = await this.read();
+        if (opts?.signal?.aborted) throw opts.signal.reason ?? new Error('Xratu wait aborted.');
         const immediate = await classify(initial);
         if (immediate) {
             if (opts?.onDelta && immediate.text) {
@@ -215,6 +234,15 @@ export class XratuRunHandle {
         try {
             for await (const event of this.events({ afterSeq: this.startSeq, signal: controller.signal })) {
                 opts?.onEvent?.(event);
+                if (event.type === 'gap') {
+                    // Do not continue delivering deltas after silently losing part of
+                    // the response. A settled run is recoverable from its snapshot.
+                    const latest = await this.read();
+                    const settled = await classify(latest);
+                    if (settled) return settled;
+                    throw new XratuApiError('Xratu event history has a gap; read the thread and resume waiting from currentSeq.',
+                        'event_gap', undefined, { ...event, thread: latest });
+                }
                 if (
                     event.type === 'runDelta'
                     && event.runId === this.runId
@@ -344,16 +372,19 @@ export class XratuClient {
     private readonly timeoutMs: number;
     private readonly modeLimit?: XratuMode;
     private readonly callerDepth?: number;
+    private builtinProxyEnabled: boolean;
+    private readonly threadProxyRoutes = new Map<string, XratuProxyRoute>();
 
     constructor(
         public readonly origin: string,
         private readonly token: string,
-        options: Pick<XratuConnectOptions, 'fetchImpl' | 'timeoutMs' | 'modeLimit' | 'callerDepth'> = {},
+        options: Pick<XratuConnectOptions, 'fetchImpl' | 'timeoutMs' | 'modeLimit' | 'callerDepth' | 'builtinProxyEnabled'> = {},
     ) {
         this.fetchImpl = options.fetchImpl ?? fetch;
         this.timeoutMs = options.timeoutMs ?? 60_000;
         this.modeLimit = options.modeLimit;
         this.callerDepth = options.callerDepth;
+        this.builtinProxyEnabled = options.builtinProxyEnabled ?? false;
         this.mcp = new XratuMcpClient(origin, () => this.authHeaders(), this.fetchImpl);
     }
 
@@ -365,6 +396,7 @@ export class XratuClient {
             timeoutMs: options.timeoutMs,
             modeLimit: options.modeLimit,
             callerDepth: options.callerDepth,
+            builtinProxyEnabled: options.builtinProxyEnabled,
         });
     }
 
@@ -374,6 +406,11 @@ export class XratuClient {
             ...(this.modeLimit ? { 'Xratu-Mode-Limit': this.modeLimit } : {}),
             ...(this.callerDepth !== undefined ? { 'Xratu-Caller-Depth': String(this.callerDepth) } : {}),
         };
+    }
+
+    private async applyThreadProxyRoute(projectId: string, sessionId: string, route: XratuProxyRoute): Promise<XratuThreadSnapshot> {
+        return assertStatus<XratuReply & { thread: XratuThreadSnapshot }>(
+            await this.rpc({ type: 'proxySetThreadRoute', projectId, sessionId, route }), 'thread').thread;
     }
 
     /** Public server health & capability probe. */
@@ -526,6 +563,13 @@ export class XratuClient {
             if (!proj?.sessionId) throw new XratuApiError('Failed to create new thread.', 'thread_create_failed');
             return { sessionId: proj.sessionId, snapshot: snap };
         },
+        /** Creates a fresh, explicitly identified thread without changing the Desktop selection. */
+        createDetached: async (projectId: string): Promise<XratuThreadSnapshot> => {
+            const reply = await this.rpc({ type: 'newThread', projectId, select: false });
+            const result = assertStatus<{ status: 'thread'; thread: XratuThreadSnapshot }>(reply, 'thread').thread;
+            if (!result.sessionId) throw new XratuApiError('Xratu did not return the new thread id.', 'missing_session_id');
+            return result;
+        },
         read: async (projectId: string, sessionId?: string): Promise<XratuThreadSnapshot> => {
             const reply = await this.rpc({
                 type: 'readThread',
@@ -643,6 +687,11 @@ export class XratuClient {
                 const created = await this.threads.create(projectId);
                 sessionId = created.sessionId;
             }
+            if (!sessionId && options.newThread === false) {
+                existingThread = await this.threads.read(projectId);
+                sessionId = existingThread.sessionId;
+                if (!sessionId) sessionId = (await this.threads.create(projectId)).sessionId;
+            }
 
             const existingMeta = existingThread as (XratuThreadSnapshot & {
                 engineId?: XratuEngineId;
@@ -704,7 +753,13 @@ export class XratuClient {
                 }
             }
 
-            const runId = randomUUID();
+            const runId = options.runId ?? randomUUID();
+            if (!sessionId) throw new XratuApiError('An explicit thread is required for SDK proxy routing.', 'missing_session_id');
+            const route = options.proxyRoute
+                ?? (options.builtinProxyEnabled !== undefined ? (options.builtinProxyEnabled ? 'inherit' : 'direct') : undefined)
+                ?? this.threadProxyRoutes.get(`${projectId}:${sessionId}`)
+                ?? (this.builtinProxyEnabled ? 'inherit' : 'direct');
+            await this.applyThreadProxyRoute(projectId, sessionId, route);
             const { reply, seqBefore: startSeq } = await this.rpcWithMeta({
                 type: 'startTurn',
                 projectId,
@@ -797,11 +852,55 @@ export class XratuClient {
     };
 
     readonly proxy = {
-        status: () => this.rpc({ type: 'proxyGetStatus' }),
-        networkState: () => this.rpc({ type: 'getNetworkState' }),
+        /** Set the SDK client's default for subsequent turns. Defaults to false; no app-wide config write. */
+        setEnabled: (enabled: boolean): void => { this.builtinProxyEnabled = enabled; this.threadProxyRoutes.clear(); },
+        isEnabled: (): boolean => this.builtinProxyEnabled,
+        /** Persist a conversation override in Xratu without changing Desktop's defaults. */
+        setThreadEnabled: (projectId: string, sessionId: string, enabled: boolean): Promise<XratuThreadSnapshot> =>
+            this.proxy.setThreadRoute(projectId, sessionId, enabled ? 'inherit' : 'direct'),
+        // Keep the existing reply envelopes for these two compatibility methods.
+        status: async () => assertStatus<XratuReply & { status: 'proxyStatus'; proxy: XratuProxyStatus }>(
+            await this.rpc({ type: 'proxyGetStatus' }), 'proxyStatus'),
+        networkState: async () => assertStatus<XratuReply & { status: 'networkState'; state: XratuNetworkState }>(
+            await this.rpc({ type: 'getNetworkState' }), 'networkState'),
+        getSettings: async (): Promise<XratuNetworkConfig> => (await this.proxy.networkState()).state.config,
+        listNodes: async () => {
+            const proxy = (await this.proxy.status()).proxy;
+            if (proxy.vaultState === 'locked' || proxy.vaultState === 'error') {
+                throw new XratuApiError('Saved proxy subscriptions are locked. Connect to the Xratu Desktop API with keyring access.', 'proxy_vault_locked', 0);
+            }
+            return proxy.nodes;
+        },
+        /** Conversation-only route; never rewrites app-wide provider defaults. */
+        setThreadRoute: async (projectId: string, sessionId: string, route: XratuProxyRoute): Promise<XratuThreadSnapshot> => {
+            const thread = await this.applyThreadProxyRoute(projectId, sessionId, route);
+            this.threadProxyRoutes.set(`${projectId}:${sessionId}`, route);
+            return thread;
+        },
+        selectThreadNode: async (projectId: string, sessionId: string, nodeId: string): Promise<XratuThreadSnapshot> => {
+            const node = (await this.proxy.listNodes()).find(item => item.id === nodeId);
+            if (!node?.enabled) throw new XratuApiError('Proxy node is missing or disabled.', 'proxy_node_unavailable', 0);
+            return this.proxy.setThreadRoute(projectId, sessionId, `node:${nodeId}`);
+        },
+        /** Requires an admin-scoped API token. */
+        saveSettings: async (config: XratuNetworkConfig): Promise<XratuSnapshot> =>
+            assertStatus<XratuReply & { snapshot: XratuSnapshot }>(
+                await this.rpc({ type: 'saveNetworkConfig', config }), 'ok').snapshot,
+        /** Requires an admin-scoped API token. */
+        selectDefaultNode: async (nodeId: string | null): Promise<XratuProxyStatus> =>
+            assertStatus<XratuReply & { proxy: XratuProxyStatus }>(
+                await this.rpc({ type: 'proxySelectDefaultNode', nodeId }), 'proxyStatus').proxy,
+        /** Requires an admin-scoped API token. */
+        setSubsystemRoute: async (subsystem: XratuProxySubsystem, route: XratuProxyRoute): Promise<XratuProxyStatus> =>
+            assertStatus<XratuReply & { proxy: XratuProxyStatus }>(
+                await this.rpc({ type: 'proxySetSubsystemRoute', subsystem, route }), 'proxyStatus').proxy,
+        /** Requires an admin-scoped API token. */
+        testNodes: async (options: XratuProxyTestOptions = {}): Promise<XratuProxyStatus> =>
+            assertStatus<XratuReply & { proxy: XratuProxyStatus }>(
+                await this.rpc({ type: 'proxyTestNodes', ...options }), 'proxyStatus').proxy,
         testRoute: (providerEndpoint?: string) =>
             this.rpc({ type: 'testNetworkRoute', ...(providerEndpoint ? { providerEndpoint } : {}) }),
-        findWorkingNode: (input: Record<string, unknown>) => this.rpc({ type: 'proxyFindWorkingNode', ...input }),
+        findWorkingNode: (input: XratuProxyFindOptions) => this.rpc({ type: 'proxyFindWorkingNode', ...input }),
     };
 
     readonly skills = {

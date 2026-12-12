@@ -6,6 +6,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { NotificationPolicy } from '../host/notification-policy';
 import { UsageLedger } from '../host/usage-ledger';
 import { PullRequestManager } from '../host/pr-manager';
 import { DownloadManager } from '../host/download-manager';
@@ -18,6 +19,24 @@ import { detectCliEngines } from '../host/cli-engines';
 import { credentialRequest } from '../shared/credential-broker';
 import { defaultDesktopPrefs, desktopPrefsSchema } from '../shared/workflow-contracts';
 import { formatModelDisplayName, safeConnectionDisplayLabel } from '../../webview-ui/src/desktopConnections';
+
+test('notification ownership follows external origin across clients and desktop takeover', () => {
+    const policy = new NotificationPolicy(false);
+    assert.equal(policy.allows('project', 'desktop'), true);
+    for (const client of ['telegram', 'discord', 'cli', 'mcp', 'sdk']) {
+        policy.observe('project', client, true);
+        assert.equal(policy.allows('project', client), false);
+        assert.equal(policy.allows('another-project', client), true);
+        policy.observe('project', client, true); // persisted completion/reconnection
+        assert.equal(policy.allows('project', client), false);
+        policy.observe('project', client, false); // a subsequent desktop turn
+        assert.equal(policy.allows('project', client), true);
+    }
+    const apiOnly = new NotificationPolicy(true);
+    apiOnly.observe('project', 'desktop', false);
+    assert.equal(apiOnly.allows('project', 'desktop'), false);
+    assert.equal(apiOnly.allows('project', 'unobserved-child'), false);
+});
 
 test('UsageLedger persists dual USD + IRT spend strictly separately with gateway rates & model overrides', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-usage-test-'));

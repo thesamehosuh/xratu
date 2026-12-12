@@ -230,7 +230,9 @@ export function DesktopSidebar({
     const { openMenu } = useContextMenu();
     const [layoutMode, setLayoutMode] = useState<SidebarLayoutMode>('unified');
     const [projectFilterId, setProjectFilterId] = useState<string | null>(null);
-    const [settledView, setSettledView] = useState(false);
+    const [shelf, setShelf] = useState<'hermes' | 'settled' | null>(null);
+    const shelfOpen = shelf !== null;
+    const shelfLabel = shelf === 'hermes' ? labels.sidebarHermesRow : labels.sidebarSettledRow;
     const [sidebarPicker, setSidebarPicker] = useState<'projects' | 'newThread' | null>(null);
     const [pickerQuery, setPickerQuery] = useState('');
     const [pickerIndex, setPickerIndex] = useState(0);
@@ -288,11 +290,20 @@ export function DesktopSidebar({
         setLoadingThreads(true);
         try {
             const entries = await Promise.all(
-                currentProjects.slice(0, 24).map(async (proj) => {
+                currentProjects.map(async (proj) => {
                     const reply = await window.workspace.listThreads(proj.id, 0).catch(() => undefined);
                     if (reply?.status === 'threads') {
                         onRememberLegacySession(proj.id, reply.selected);
-                        return [proj.id, { sessions: reply.sessions, active: reply.active, selected: reply.selected }] as const;
+                        const sessions = [...reply.sessions];
+                        let offset = reply.nextOffset;
+                        while (offset != null && seq === loadSeqRef.current) {
+                            const page = await window.workspace.listThreads(proj.id, offset).catch(() => undefined);
+                            if (page?.status !== 'threads') break;
+                            sessions.push(...page.sessions);
+                            if (page.nextOffset !== null && page.nextOffset <= offset) break;
+                            offset = page.nextOffset;
+                        }
+                        return [proj.id, { sessions, active: reply.active, selected: reply.selected }] as const;
                     }
                     return [proj.id, null] as const;
                 }),
@@ -478,35 +489,42 @@ export function DesktopSidebar({
         [allThreads, projectFilterId],
     );
 
+    const hermesThreads = useMemo(
+        () => allThreads.filter(({ project, thread }) => thread.hermes && !thread.settledAt && !thread.archivedAt
+            && (!projectFilterId || project.id === projectFilterId)),
+        [allThreads, projectFilterId],
+    );
+
     const settledSelection = useRef<{ sessionId?: string; settled: boolean } | undefined>(undefined);
     const selectedThread = allThreads.find(item => item.project.id === selectedProject?.id && item.thread.id === selectedProject.sessionId)?.thread;
     useEffect(() => {
         const previous = settledSelection.current;
-        if (settledView && (!settledThreads.length || (selectedThread?.active && !selectedThread.settledAt
+        if (shelf === 'hermes' && !hermesThreads.length) setShelf(null);
+        if (shelf === 'settled' && (!settledThreads.length || (selectedThread?.active && !selectedThread.settledAt
             && previous?.sessionId === selectedThread.id && previous.settled))) {
-            setSettledView(false);
+            setShelf(null);
         }
         settledSelection.current = { sessionId: selectedThread?.id, settled: Boolean(selectedThread?.settledAt) };
-    }, [selectedThread, settledThreads.length, settledView]);
+    }, [selectedThread, settledThreads.length, hermesThreads.length, shelf]);
 
     const visibleThreads = useMemo(() => {
-        if (settledView) return settledThreads;
+        if (shelf === 'settled') return settledThreads;
+        if (shelf === 'hermes') return hermesThreads;
         return allThreads.filter(({ project, thread }) => {
             if (projectFilterId && project.id !== projectFilterId) return false;
             if (thread.archivedAt) return false;
-            // Active feed hides settled threads (they live cleanly in the Settled bar below)
-            return !thread.settledAt;
+            return !thread.settledAt && !thread.hermes;
         });
-    }, [allThreads, projectFilterId, settledThreads, settledView]);
+    }, [allThreads, projectFilterId, settledThreads, hermesThreads, shelf]);
 
     const { draftCards, draftByThreadId } = useMemo(() => resolveSidebarDrafts({
         savedDrafts,
         projects,
         sentThreadIds: new Set(allThreads.map((item) => item.thread.id)),
         threadsByProject,
-        settledView,
+        settledView: shelfOpen,
         projectFilterId,
-    }), [allThreads, projectFilterId, projects, savedDrafts, settledView, threadsByProject]);
+    }), [allThreads, projectFilterId, projects, savedDrafts, shelfOpen, threadsByProject]);
 
     const renderDraftCard = (draft: { key: string; project: ProjectedProject; sessionId?: string; preview: string }) => {
         const { project, sessionId, preview } = draft;
@@ -549,7 +567,11 @@ export function DesktopSidebar({
 
     const trimmedQuery = query.trim();
     const searching = trimmedQuery.length > 0;
-    const activeSearchResults = searchState && searchState.query === trimmedQuery ? searchState.results : null;
+    const activeSearchResults = searchState && searchState.query === trimmedQuery
+        ? searchState.results.filter(hit => (!projectFilterId || hit.projectId === projectFilterId)
+            && (shelf === 'hermes' ? hermesThreads.some(({ thread }) => thread.id === hit.id)
+                : shelf === 'settled' ? settledThreads.some(({ thread }) => thread.id === hit.id) : !hit.hermes))
+        : null;
     const isRtl = getLocale() === 'fa';
     const BackNavIcon = isRtl ? ArrowRight : ArrowLeft;
     const FwdNavIcon = isRtl ? ArrowLeft : ArrowRight;
@@ -698,7 +720,7 @@ export function DesktopSidebar({
     }, [layoutMode]);
 
     const startPointerDrag = useCallback((ev: ReactPointerEvent<HTMLDivElement>, item: EnrichedThread) => {
-        if (working || ev.button !== 0 || !ev.isPrimary || settledView || query.trim()) return;
+        if (working || ev.button !== 0 || !ev.isPrimary || shelfOpen || query.trim()) return;
         const targetEl = ev.target instanceof Element ? ev.target : null;
         if (targetEl?.closest('.xratu-thread-hover-actions, input, form')) return;
         cancelDragRef.current?.();
@@ -791,7 +813,7 @@ export function DesktopSidebar({
         window.addEventListener('pointercancel', onCancel);
         window.addEventListener('blur', onCancel);
         window.addEventListener('keydown', onKey);
-    }, [computeDropTarget, handleThreadDrop, query, settledView, working]);
+    }, [computeDropTarget, handleThreadDrop, query, shelfOpen, working]);
 
     // T3 Code Sidebar.drag.ts projects insertion via transforms on the peer rows.
     // Use Xratu's measured card height + row gap to keep hit testing stable.
@@ -1095,11 +1117,11 @@ export function DesktopSidebar({
                     <div className="xratu-sidebar-rail-group">
                         <button
                             type="button"
-                            className={`xratu-sidebar-rail-btn${!settledView ? ' is-active' : ''}`}
+                            className={`xratu-sidebar-rail-btn${!shelfOpen ? ' is-active' : ''}`}
                             aria-label={labels.projects}
                             data-tooltip={labels.projects}
                             onClick={() => {
-                                setSettledView(false);
+                                setShelf(null);
                                 setProjectFilterId(null);
                             }}
                         >
@@ -1280,12 +1302,12 @@ export function DesktopSidebar({
             </div>
 
             {/* Active filter pills strip when non-default filter is active */}
-            {(settledView || projectFilterId) && (
+            {(shelfOpen || projectFilterId) && (
                 <div className="xratu-sidebar-active-banner">
-                    {settledView ? (
-                        <button type="button" className="xratu-sidebar-back-pill" onClick={() => setSettledView(false)}>
+                    {shelfOpen ? (
+                        <button type="button" className="xratu-sidebar-back-pill" onClick={() => setShelf(null)}>
                             <BackNavIcon size={12} aria-hidden="true" />
-                            <span>{labels.sidebarSettledRow}</span>
+                            <span>{shelfLabel}</span>
                         </button>
                     ) : (
                         <div className="xratu-sidebar-filter-chips">
@@ -1317,7 +1339,7 @@ export function DesktopSidebar({
                     <div className="xratu-sidebar-empty">
                         <p className="desktop-tree-muted">{labels.noProjects}</p>
                     </div>
-                ) : layoutMode === 'projects' && !settledView ? (
+                ) : layoutMode === 'projects' && !shelfOpen ? (
                     <ul className="desktop-project-tree">
                         {sortedProjects.filter((p) => !projectFilterId || p.id === projectFilterId).map((project) => {
                             const isSelected = selectedProject?.id === project.id;
@@ -1390,9 +1412,9 @@ export function DesktopSidebar({
                         {loadingThreads && allThreads.length === 0 && draftCards.length === 0 ? (
                             <p className="desktop-tree-muted" role="status">{t('sessionsLoading')}</p>
                         ) : visibleThreads.length === 0 && draftCards.length === 0 ? (
-                            settledView || projectFilterId || query.trim() ? (
+                            shelfOpen || projectFilterId || query.trim() ? (
                                 <p className="desktop-tree-muted xratu-sidebar-empty-text">
-                                    {settledView ? labels.sidebarNoSettled : labels.noThreadsMatch}
+                                    {shelf === 'settled' ? labels.sidebarNoSettled : labels.noThreadsMatch}
                                 </p>
                             ) : (
                                 <div className="xratu-sidebar-empty">
@@ -1420,10 +1442,10 @@ export function DesktopSidebar({
                                     />
                                 )}
                                 {(() => {
-                                    if (settledView) return visibleThreads.map(renderThreadCard);
+                                    if (shelfOpen) return visibleThreads.map(renderThreadCard);
                                     const pinned = visibleThreads.filter((item) => Boolean(item.thread.pinnedAt));
                                     const unpinned = visibleThreads.filter((item) => !item.thread.pinnedAt);
-                                    const showDragBounds = Boolean(dragSession) && !settledView;
+                                    const showDragBounds = Boolean(dragSession) && !shelfOpen;
                                     return (
                                         <>
                                             {showDragBounds && (
@@ -1459,21 +1481,24 @@ export function DesktopSidebar({
                 {error && <p role="alert" className="desktop-tree-error">{labels[error]}</p>}
             </div>
 
-            {/* Pinned Settled row at bottom of threads column */}
-            {settledThreads.length > 0 && (
+            {([
+                ['hermes', labels.sidebarHermesRow, hermesThreads.length],
+                ['settled', labels.sidebarSettledRow, settledThreads.length],
+            ] as const).map(([key, label, count]) => count > 0 && (
                 <button
+                    key={key}
                     type="button"
-                    className={`xratu-sidebar-settled-bar${settledView ? ' active' : ''}`}
-                    aria-pressed={settledView}
-                    onClick={() => setSettledView((v) => !v)}
+                    className={`xratu-sidebar-${key}-bar${shelf === key ? ' active' : ''}`}
+                    aria-pressed={shelf === key}
+                    onClick={() => setShelf(current => current === key ? null : key)}
                 >
-                    <span>{labels.sidebarSettledRow}</span>
+                    <span>{label}</span>
                     <span className="xratu-sidebar-settled-right">
-                        <span>{settledThreads.length.toLocaleString(isRtl ? 'fa-IR' : 'en')}</span>
+                        <span>{count.toLocaleString(isRtl ? 'fa-IR' : 'en')}</span>
                         <ChevronRight size={13} className={isRtl ? 'rtl-flip' : undefined} aria-hidden="true" />
                     </span>
                 </button>
-            )}
+            ))}
                 </div>}
             </div>
         </aside>

@@ -96,7 +96,7 @@ export const defaultBuiltinProxyConfig: ResolvedBuiltinProxyConfig = {
     iranianThreadRoute: 'auto',
     opencodeFreeThreadRoute: 'opencode-smart',
     iranDirectBypass: true,
-    opencodeSmartRotation: false,
+    opencodeSmartRotation: true,
     geoBlockAutoRotation: true,
     fragmentMode: 'off',
     customBinaryPath: '',
@@ -106,13 +106,18 @@ export const defaultBuiltinProxyConfig: ResolvedBuiltinProxyConfig = {
 };
 
 export function normalizeBuiltinProxyConfig(input?: BuiltinProxyConfig | null): ResolvedBuiltinProxyConfig {
+    // Older versions saved two independent switches. Respect an explicit opt-out
+    // and let a manual route always take precedence over a stale rotation flag.
+    const savedRoute = input?.opencodeFreeThreadRoute ?? 'opencode-smart';
+    const openCodeRoute = savedRoute === 'opencode-smart' && input?.opencodeSmartRotation === false
+        ? 'auto' : savedRoute;
     return {
         activeNodeId: input?.activeNodeId ?? null,
         foreignThreadRoute: input?.foreignThreadRoute ?? 'fastest',
         iranianThreadRoute: input?.iranianThreadRoute ?? 'auto',
-        opencodeFreeThreadRoute: input?.opencodeFreeThreadRoute ?? 'opencode-smart',
+        opencodeFreeThreadRoute: openCodeRoute,
         iranDirectBypass: input?.iranDirectBypass ?? true,
-        opencodeSmartRotation: input?.opencodeSmartRotation ?? false,
+        opencodeSmartRotation: openCodeRoute === 'opencode-smart',
         geoBlockAutoRotation: input?.geoBlockAutoRotation ?? true,
         fragmentMode: input?.fragmentMode ?? 'off',
         customBinaryPath: input?.customBinaryPath?.trim() ?? '',
@@ -182,8 +187,9 @@ export const proxySubscriptionViewSchema = z.strictObject({
 export type ProxySubscriptionView = z.infer<typeof proxySubscriptionViewSchema>;
 
 export const proxyNodeModelStatusSchema = z.strictObject({
-    status: z.enum(['unknown', 'clean', 'rate_limited', 'dead']),
+    status: z.enum(['unknown', 'clean', 'rate_limited', 'geo_blocked', 'dead']),
     cooldownUntil: z.number().int().min(0).nullable(),
+    validUntil: z.number().int().min(0).optional(),
 });
 export type ProxyNodeModelStatus = z.infer<typeof proxyNodeModelStatusSchema>;
 
@@ -197,9 +203,9 @@ export const proxyNodeViewSchema = z.strictObject({
     enabled: z.boolean(),
     latencyMs: z.number().int().min(0).nullable(),
     testedAt: z.number().int().min(0).nullable(),
-    opencodeStatus: z.enum(['unknown', 'clean', 'rate_limited', 'dead']),
+    opencodeStatus: z.enum(['unknown', 'clean', 'rate_limited', 'geo_blocked', 'dead']),
     cooldownUntil: z.number().int().min(0).nullable(),
-    opencodeModels: z.record(z.string().min(1).max(160), proxyNodeModelStatusSchema).optional(),
+    opencodeModels: z.record(z.string().min(1).max(264), proxyNodeModelStatusSchema).optional(),
     geoBlockedHosts: z.array(z.string().max(128)).max(16).optional(),
 });
 export type ProxyNodeView = z.infer<typeof proxyNodeViewSchema>;
@@ -256,6 +262,7 @@ export const builtInProxyStatusSchema = z.strictObject({
     nodes: z.array(proxyNodeViewSchema).max(2000),
     hunt: proxyHuntActivitySchema.nullable(),
     vaultMode: z.enum(['keyring', 'memory']).optional(),
+    vaultState: z.enum(['empty', 'unlocked', 'locked', 'error', 'memory']).optional(),
     uplinkInterface: z.string().max(128).nullable().optional(),
     vpnCoexistence: z.enum(['direct', 'isolated', 'unisolated']).optional(),
 });
@@ -374,6 +381,7 @@ export const proxyRestartCoreCmd = z.strictObject({
 
 export const proxyScanExternalClientsCmd = z.strictObject({
     type: z.literal('proxyScanExternalClients'),
+    clientFolder: z.string().min(1).max(4096).optional(),
 });
 
 export const proxyCommitExternalImportCmd = z.strictObject({

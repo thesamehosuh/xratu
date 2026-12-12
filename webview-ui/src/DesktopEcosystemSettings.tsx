@@ -383,7 +383,7 @@ export function DesktopEcosystemSettings({
                                 </div>
 
                                 {showNewSkill && (
-                                    <div className="desktop-eco-inline-form xratu-settings-card">
+                                    <div className="xratu-plain-stack">
                                         <label className="desktop-field">
                                             <span>{labels.skillsNameLabel}</span>
                                             <input

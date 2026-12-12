@@ -2,6 +2,51 @@
 
 The TypeScript SDK connects to the local HTTP/SSE API in Xratu or a standalone `xratu serve` process. The same service exposes MCP tools for external clients. SSE streams support reconnecting with `afterSeq`.
 
+## Proxy settings and conversation routes
+
+SDK turns use the Direct route by default: Xratu's built-in proxy is off for SDK
+traffic until explicitly enabled. This does not change Desktop's app-wide setting.
+
+```ts
+const client = await XratuClient.connect(); // built-in proxy off
+client.proxy.setEnabled(true);             // client default for subsequent turns
+client.proxy.setEnabled(false);
+await client.proxy.setThreadEnabled(projectId, sessionId, true);
+await client.proxy.setThreadEnabled(projectId, sessionId, false);
+// Or opt in for one run: client.threads.run({ ..., builtinProxyEnabled: true })
+```
+
+```ts
+const settings = await client.proxy.getSettings();
+const nodes = await client.proxy.listNodes(); // safe names, regions, latency; no credentials
+// Present nodes as buttons in your gateway, then use the returned stable node ID:
+await client.proxy.selectThreadNode(projectId, sessionId, chosenNodeId);
+await client.proxy.setThreadRoute(projectId, sessionId, 'direct');
+await client.proxy.setThreadRoute(projectId, sessionId, 'inherit');
+```
+
+Conversation routes require an operate-scoped token and explicit project/session
+IDs. They leave app-wide defaults alone. Missing/disabled nodes are rejected by
+`selectThreadNode`. Route restrictions (including Claude's static-route rules)
+are enforced by the service. Changes apply to subsequent provider requests.
+
+`proxy.status()` and `proxy.networkState()` retain their RPC reply envelopes and
+now have typed proxy/node/config fields. Read settings redact proxy credentials.
+`proxy.saveSettings(config)`, `selectDefaultNode(nodeId)`,
+`setSubsystemRoute(subsystem, route)` and `testNodes(options)` require an
+admin-scoped token. Redacted settings can be read/modified/saved without erasing
+the service's existing proxy credentials. API permission errors propagate to the
+caller; these helpers do not widen token permissions.
+
+`proxy.status().proxy.vaultState` distinguishes a locked saved vault from a fresh
+empty configuration. `listNodes()` throws `proxy_vault_locked` if saved nodes
+cannot be unlocked. Updated local installs register a Desktop runtime for
+`xratu serve`: saved vaults use a windowless API-only host with the existing
+Electron safeStorage broker. The proxy core stays stopped until needed.
+`xratu serve --no-keyring` forces a plain Node host; without a desktop session,
+connect to an already running keyring-backed API to access saved nodes. Neither
+the SDK node picker nor the Hermes gateway needs raw subscription URLs or keys.
+
 ## Install from source
 
 From the [repository root](../..), with Node 24 LTS and npm, build the SDK and create its npm tarball. Build the desktop bundle to generate the CLI entry point.
@@ -78,7 +123,38 @@ xratu mcp-stdio
 xratu token create "Claude Code" --scopes mcp,read,operate --mode-limit ask
 ```
 
+### Independent external-client threads
+
+Use a detached thread when another client or Desktop window may be using the same
+project. It creates a unique thread without reusing the selected empty thread or
+changing Desktop's selection. Updated servers advertise `detachedThreads` in
+`health().apiFeatures`.
+
+```ts
+const projectId = 'existing-project-uuid';
+const thread = await xratu.threads.createDetached(projectId);
+const run = await xratu.threads.run({
+    projectId,
+    sessionId: thread.sessionId!,
+    runId: crypto.randomUUID(), // optional caller-owned identity, useful after a lost start response
+    prompt: 'Summarize this project',
+    mode: 'plan',
+});
+const result = await run.wait();
+```
+
+`wait()` returns `needs_approval`, `needs_answer`, or `needs_secret` when a run is
+paused, with the corresponding safe request metadata. A native secret card remains
+unavailable for externally started runs; this outcome lets clients observe native
+Desktop turns without hanging.
+
+SSE gap control frames are surfaced with `type: 'gap'` and `seq: currentSeq`.
+If the run has finished, `wait()` recovers its terminal snapshot. Otherwise it
+throws `XratuApiError` with code `event_gap` and `details.thread`/`details.currentSeq`,
+so clients can resynchronize without restarting inference. CRLF and UTF-8 may
+cross arbitrary network chunk boundaries.
+
 Exit codes for `xratu run`:
 - `0` - completed
 - `1` - error or failed run
-- `2` - paused waiting for human approval or question
+- `2` - paused waiting for human approval, question, or secret

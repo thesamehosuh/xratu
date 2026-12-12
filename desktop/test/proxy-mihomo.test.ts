@@ -304,7 +304,39 @@ test('MihomoManager encrypts subscriptions with keyring master key, masks secret
         const reloaded = makeManager(true);
         await reloaded.initialize();
         assert.equal(reloaded.getStatus().nodes.length, 2);
+        assert.equal(reloaded.getStatus().vaultState, 'unlocked');
         assert.equal(reloaded.getStatus().subscriptions[0].name, 'My Sub');
+
+        netCfg = { ...netCfg, proxyMode: 'builtin' };
+        const apiOnly = new MihomoManager({
+            dataDir: dir, emitEvent: () => undefined, keyring, autoStart: false,
+            getNetworkConfig: () => netCfg, saveBuiltinConfig: async () => undefined,
+            getSystemProxy: async () => null,
+        });
+        await apiOnly.initialize();
+        assert.equal(apiOnly.getStatus().nodes.length, 2);
+        assert.equal(apiOnly.getStatus().coreState, 'stopped', 'API-only initialization must not start the built-in proxy');
+        await apiOnly.shutdown();
+        netCfg = { ...netCfg, proxyMode: 'off' };
+
+        // A Node API host without Desktop's keyring must not call a saved vault empty
+        // or generate a new master key over it when a subscription is imported.
+        const keyBefore = await fs.readFile(path.join(dir, 'proxy', 'vault-key.json'));
+        const vaultBefore = await fs.readFile(path.join(dir, 'proxy', 'subscriptions.enc'));
+        for (const adapter of [undefined, { seal: async () => 'new-key', unseal: async () => undefined }]) {
+            const locked = new MihomoManager({
+                dataDir: dir, emitEvent: () => undefined, keyring: adapter,
+                getNetworkConfig: () => netCfg, saveBuiltinConfig: async () => undefined,
+                getSystemProxy: async () => null,
+            });
+            await locked.initialize();
+            assert.equal(locked.getStatus().vaultState, 'locked');
+            assert.equal(locked.getStatus().vaultMode, 'memory');
+            await assert.rejects(() => locked.addSubscription({ source: SAMPLE_TWO_NODES }), /could not be unlocked/);
+            assert.deepEqual(await fs.readFile(path.join(dir, 'proxy', 'vault-key.json')), keyBefore);
+            assert.deepEqual(await fs.readFile(path.join(dir, 'proxy', 'subscriptions.enc')), vaultBefore);
+            await locked.shutdown();
+        }
 
         // Memory-only fallback when no keyring is available (nothing written to subscriptions.enc)
         const memDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-proxy-mem-'));
@@ -318,6 +350,7 @@ test('MihomoManager encrypts subscriptions with keyring master key, masks secret
             });
             const res = await memMgr.addSubscription({ source: SAMPLE_TWO_NODES });
             assert.equal(res.status.nodes.length, 2);
+            assert.equal(res.status.vaultState, 'memory');
             await assert.rejects(() => fs.stat(path.join(memDir, 'proxy', 'subscriptions.enc')));
         } finally {
             await fs.rm(memDir, { recursive: true, force: true });
@@ -397,6 +430,9 @@ test('NetworkPolicy multiplexes per-route IN-USER proxy URLs, bypasses Iranian g
             resolveProxyUrlForRoute('https://api.openai.com/v1/chat/completions', 'inherit', { subsystem: 'threads' }).proxyUrl,
             `http://n-${nodeA.id}:mux-pw@127.0.0.1:18890`,
         );
+
+        assert.throws(() => resolveProxyUrlForRoute('https://opencode.ai/zen/v1', 'node:missing'), /unavailable/);
+        assert.throws(() => buildProxyEnvForSubprocess('node:missing', {}, { subsystem: 'threads', isOpenCodeCli: true }), /unavailable/);
 
         // Per-entity IN-USER URLs
         assert.equal(
@@ -505,7 +541,7 @@ test('Threads executes mid-turn OpenCode Smart Exit-IP Rotation and honors separ
                 return;
             }
             // Round 2 fails with 429 FreeUsageLimitError on Node A, succeeds on Node B!
-            if (proxyUser !== `n-${nodeBId}`) {
+            if (proxyUser !== 'opencode' || ctrl.selected['XRATU-OPENCODE'] !== nodeBId) {
                 res.writeHead(429, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: { type: 'FreeUsageLimitError', message: 'Free usage limit exceeded' } }));
                 return;
@@ -585,7 +621,7 @@ test('Threads executes mid-turn OpenCode Smart Exit-IP Rotation and honors separ
         // 1. OpenCode mid-turn rotation: Round 1 reads note.txt on Node A, Round 2 hits 429 on Node A -> hunts -> rotates to Node B -> completes!
         const created1 = await threads.navigate(project, { type: 'newThread', projectId: project.id });
         assert.ok('sessionId' in created1);
-        await threads.setThreadProxyRoute(project, created1.sessionId, `node:${nodeAId}`);
+        await threads.setThreadProxyRoute(project, created1.sessionId, 'opencode-smart');
         const sent1 = await threads.handle(project, {
             type: 'startTurn',
             projectId: project.id,
@@ -601,7 +637,23 @@ test('Threads executes mid-turn OpenCode Smart Exit-IP Rotation and honors separ
         const lastAssistant1 = [...final1.messages].reverse().find((m) => m.role === 'assistant');
         assert.equal(lastAssistant1?.status, 'complete');
         assert.ok(lastAssistant1?.content.includes('ROTATED_OPENCODE_OK'));
-        assert.equal(final1.proxyRoute, `node:${nodeBId}`);
+        assert.equal(final1.proxyRoute, 'opencode-smart');
+        assert.equal(mgr.getOpenCodeNodeState(nodeBId, 'big-pickle').status, 'clean');
+        assert.equal(ctrl.selected['XRATU-OPENCODE'], nodeBId);
+
+        // A pinned free model reports the limit and never starts another hunt.
+        const pinned = await threads.navigate(project, { type: 'newThread', projectId: project.id });
+        assert.ok('sessionId' in pinned);
+        await threads.setThreadProxyRoute(project, pinned.sessionId, `node:${nodeAId}`);
+        const beforePin = proxyRequests.length;
+        await threads.handle(project, {
+            type: 'startTurn', projectId: project.id, sessionId: pinned.sessionId, runId: randomUUID(),
+            prompt: 'Stay pinned', endpoint: 'https://opencode.ai/zen/v1', model: 'big-pickle', mode: 'auto-edit',
+        }, 'public');
+        const limited = await waitForThreadIdle(threads, project, pinned.sessionId);
+        assert.equal(limited.proxyRoute, `node:${nodeAId}`);
+        assert.equal(limited.messages.at(-1)?.status, 'failed');
+        assert.ok(proxyRequests.length > beforePin && proxyRequests.slice(beforePin).every(r => r.user === `n-${nodeAId}`));
 
         // 2. Geo-Block toggle OFF -> 403 must NOT rotate!
         mode = 'geo_block';
@@ -631,7 +683,7 @@ test('Threads executes mid-turn OpenCode Smart Exit-IP Rotation and honors separ
         applyNetworkConfig(netCfg);
         const created3 = await threads.navigate(project, { type: 'newThread', projectId: project.id });
         assert.ok('sessionId' in created3);
-        await threads.setThreadProxyRoute(project, created3.sessionId, `node:${nodeAId}`);
+        await threads.setThreadProxyRoute(project, created3.sessionId, 'proxy');
         await threads.handle(project, {
             type: 'startTurn',
             projectId: project.id,
@@ -1340,6 +1392,9 @@ if (args.includes('--archived')) {
         // A successful CLI exit without any model output cannot confirm the route.
         emit({ type: 'step_start' });
     }
+} else if (args.at(-1).includes('Pinned quota')) {
+    assert.ok(user.startsWith('n-'));
+    emit({ type: 'error', error: { name: 'FreeUsageLimitError', data: { statusCode: 429 } } });
 } else if (args.at(-1).includes('Trigger quota') && !sawQuota) {
     fs.writeFileSync(${JSON.stringify(quotaHit)}, '429');
     emit({ type: 'retry', error: { name: 'APIError', data: { statusCode: 429 } } });
@@ -1411,8 +1466,8 @@ if (args.includes('--archived')) {
         });
         assert.equal(outcome.found, false);
         assert.equal(outcome.tested, 3);
-        assert.equal(mgr.getOpenCodeNodeState(activeNodeId, slug).status, 'rate_limited');
-        assert.equal(mgr.getOpenCodeNodeState('DIRECT', slug).status, 'unknown');
+        assert.equal(mgr.getOpenCodeNodeState(activeNodeId, 'cli:' + slug).status, 'rate_limited');
+        assert.equal(mgr.getOpenCodeNodeState('DIRECT', 'cli:' + slug).status, 'unknown');
         assert.equal(mgr.getStatus().hunt?.model, slug);
 
         const send = async (prompt: string, status: 'complete' | 'failed' = 'complete') => {
@@ -1428,7 +1483,7 @@ if (args.includes('--archived')) {
         };
         const initialProbes = await fs.readFile(probeLog, 'utf8');
         await send('Say hello');
-        assert.equal(mgr.getOpenCodeNodeState(activeNodeId, slug).status, 'clean');
+        assert.equal(mgr.getOpenCodeNodeState(activeNodeId, 'cli:' + slug).status, 'clean');
         assert.equal(mgr.getStatus().hunt, null);
         assert.equal(await fs.readFile(probeLog, 'utf8'), initialProbes);
 
@@ -1439,9 +1494,17 @@ if (args.includes('--archived')) {
         assert.equal(probesAfterRotation, initialProbes + 'direct\n');
         await send('A normal follow-up');
         assert.equal(await fs.readFile(probeLog, 'utf8'), probesAfterRotation);
-        assert.equal(mgr.getOpenCodeNodeState('DIRECT', slug).status, 'clean');
+        assert.equal(mgr.getOpenCodeNodeState('DIRECT', 'cli:' + slug).status, 'clean');
         await send('Trigger a network error', 'failed');
         assert.equal(await fs.readFile(probeLog, 'utf8'), probesAfterRotation);
+
+        await mgr.setProviderScopeRoute('opencode-free', `node:${activeNodeId}`);
+        applyNetworkConfig(netCfg);
+        await send('Pinned quota', 'failed');
+        assert.equal(mgr.getOpenCodeNodeState(activeNodeId, 'cli:' + slug).status, 'rate_limited');
+        await send('Follow up on the same pin');
+        assert.equal(mgr.getOpenCodeNodeState(activeNodeId, 'cli:' + slug).status, 'clean');
+        assert.equal(await fs.readFile(probeLog, 'utf8'), probesAfterRotation, 'No probes after pinning, including on 429 and a new turn');
 
         await mgr.shutdown();
     } finally {
@@ -1867,5 +1930,120 @@ test('OpenCode route attribution never blames default node on fastest route and 
     } finally {
         await mgr.shutdown();
         await fs.rm(tmp, { recursive: true, force: true });
+    }
+});
+
+test('Overlapping profiles keep independent node identities, pins and CLI verdicts across reload', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-profile-overlap-'));
+    const ctrl = await startMockMihomoController(() => null);
+    let config: NetworkConfig = { ...defaultNetworkConfig, proxyMode: 'builtin' };
+    const keyring = makeMockKeyring();
+    const seen = new Set<string>();
+    const started = Promise.withResolvers<void>();
+    let waitForPin = false;
+    const manager = () => new MihomoManager({
+        dataDir: dir, keyring, emitEvent: () => undefined, getNetworkConfig: () => config,
+        saveBuiltinConfig: async builtin => { config = { ...config, builtin }; },
+        getSystemProxy: async () => null,
+        mockEndpoints: { controllerUrl: ctrl.url, controllerSecret: 'test', muxPort: 18890, muxPassword: 'test', browserPort: 18891, terminalPort: 18892 },
+        probeOpenCodeCli: async ({ proxyUrl, model, signal }) => {
+            if (waitForPin) {
+                started.resolve();
+                await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+                return { ok: true };
+            }
+            assert.equal(model, 'big-pickle');
+            const user = new URL(proxyUrl).username;
+            seen.add(user);
+            return user === winner ? { ok: true, latencyMs: 120 } : { ok: false, kind: 'rate_limited' };
+        },
+    });
+    let winner = '';
+    let mgr = manager();
+    try {
+        const profile = (suffix: string) => Array.from({ length: 15 }, (_, i) =>
+            `vless://11111111-2222-3333-4444-555555555555@relay.example.net:443?security=tls&type=ws&path=/${i}&host=${suffix}.example.net#${suffix}-${i}`).join('\n');
+        const first = await mgr.addSubscription({ name: 'First', source: profile('one') });
+        const pin = first.status.nodes[0].id;
+        await mgr.setProviderScopeRoute('opencode-free', `node:${pin}`);
+        const second = await mgr.addSubscription({ name: 'Second', source: profile('two') });
+        const ids = second.status.nodes.map(node => node.id);
+        assert.equal(new Set(ids).size, 30);
+        assert.equal(second.status.builtinConfig.opencodeSmartRotation, false);
+        assert.equal(mgr.getNodeById(pin)?.name, 'one-0');
+        const secondId = second.status.subscriptions[0].id;
+        assert.equal((await mgr.toggleSubscription(secondId, false)).nodes.length, 15);
+        await mgr.toggleSubscription(secondId, true);
+        await mgr.shutdown();
+        mgr = manager();
+        await mgr.initialize();
+        assert.deepEqual(mgr.getStatus().nodes.map(n => n.id), ids);
+        assert.equal(mgr.getStatus().builtinConfig.opencodeFreeThreadRoute, `node:${pin}`);
+        winner = 'n-' + ids.at(-1);
+        await mgr.testNodes({ target: 'general' });
+        const result = await mgr.testNodes({ target: 'opencode', model: 'opencode/big-pickle', useOpenCodeCli: true });
+        assert.equal(seen.size, 31);
+        assert.equal(result.nodes.filter(n => n.opencodeModels?.['cli:big-pickle']?.status === 'clean').length, 1);
+        assert.equal(result.nodes.at(-1)?.opencodeModels?.['cli:big-pickle']?.status, 'clean');
+        assert.equal(result.nodes.at(-1)?.opencodeModels?.['big-pickle'], undefined);
+        assert.equal((await mgr.setProviderScopeRoute('opencode-free', 'opencode-smart')).builtinConfig.opencodeSmartRotation, true);
+        waitForPin = true;
+        const hunt = mgr.huntWorkingNode({ target: 'opencode', reason: 'manual', model: 'big-pickle', useOpenCodeCli: true,
+            wallClockMs: 3000 });
+        await started.promise;
+        await mgr.setProviderScopeRoute('opencode-free', `node:${pin}`);
+        assert.equal((await hunt).reason, 'aborted');
+        assert.equal(mgr.getStatus().hunt, null);
+        assert.equal(mgr.getStatus().opencodeNodeId, pin);
+    } finally {
+        await mgr.shutdown();
+        await ctrl.close();
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('Bundled Mihomo forwards simultaneous node-specific CONNECT requests to different upstreams after profile reload', async t => {
+    if (!await resolveMihomoBinary()) return t.skip('No bundled Mihomo');
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-real-mux-'));
+    const upstreams = ['one', 'two'].map(name => {
+        const server = http.createServer();
+        server.on('connect', (req, socket) => {
+            socket.on('error', () => undefined);
+            socket.end('HTTP/1.1 200 Connection Established\r\n\r\n' + name);
+        });
+        return server;
+    });
+    const mgr = new MihomoManager({
+        dataDir: dir, emitEvent: () => undefined, getSystemProxy: async () => null,
+        getNetworkConfig: () => ({ ...defaultNetworkConfig, proxyMode: 'builtin' }),
+        saveBuiltinConfig: async () => undefined,
+    });
+    try {
+        // Only this fixture substitutes loopback after subscription validation.
+        const nodes = mgr.allNodes.bind(mgr);
+        mgr.allNodes = () => nodes().map(n => ({ ...n, mihomo: { ...n.mihomo, server: '127.0.0.1' } }));
+        for (const [i, server] of upstreams.entries()) {
+            await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+            const port = (server.address() as net.AddressInfo).port;
+            await mgr.addSubscription({ name: String(i), source: `http://user:pass@fixture.example.net:${port}#node-${i}` });
+        }
+        assert.equal(mgr.getStatus().coreError, null);
+        const replies = await Promise.all(mgr.allNodes().map(node => new Promise<string>((resolve, reject) => {
+            const url = new URL(mgr.getMuxProxyUrl('n-' + node.id)!);
+            const auth = Buffer.from(url.username + ':' + url.password).toString('base64');
+            const socket = net.connect(Number(url.port), '127.0.0.1', () => {
+                socket.write('CONNECT opencode.ai:443 HTTP/1.1\r\nHost: opencode.ai:443\r\nProxy-Authorization: Basic ' + auth + '\r\n\r\n');
+            });
+            let body = '';
+            socket.on('data', chunk => { body += chunk; });
+            socket.on('error', reject);
+            socket.setTimeout(5000, () => socket.destroy(new Error('No CONNECT reply')));
+            socket.on('end', () => resolve(body.split('\r\n\r\n').at(-1)!));
+        })));
+        assert.deepEqual(replies, ['two', 'one']);
+    } finally {
+        await mgr.shutdown();
+        upstreams.forEach(server => server.close());
+        await fs.rm(dir, { recursive: true, force: true });
     }
 });

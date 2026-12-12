@@ -8,7 +8,7 @@ import {
     detectLocalProxiesCmd, getNetworkState,
     proxyAddSubscriptionCmd, proxyApplyPendingReloadCmd, proxyCommitExternalImportCmd, proxyFindWorkingNodeCmd,
     proxyGetStatusCmd, proxyRefreshSubscriptionCmd, proxyRemoveSubscriptionCmd, proxyRestartCoreCmd,
-    proxyScanExternalClientsCmd, proxySelectDefaultNodeCmd, proxySetDownloadRouteCmd, proxySetSubsystemRouteCmd,
+    proxySelectDefaultNodeCmd, proxySetDownloadRouteCmd, proxySetSubsystemRouteCmd,
     proxySetThreadRouteCmd, proxyTestNodesCmd, proxyToggleNodeCmd, proxyToggleSubscriptionCmd,
     saveNetworkConfig, testNetworkRoute,
 } from '../shared/network';
@@ -208,8 +208,7 @@ const bridge: WorkspaceBridge = {
         proxyApplyPendingReloadCmd.parse({ type: 'proxyApplyPendingReload' })),
     proxyRestartCore: () => invoke(channels.proxyRestartCore,
         proxyRestartCoreCmd.parse({ type: 'proxyRestartCore' })),
-    proxyScanExternalClients: () => invoke(channels.proxyScanExternalClients,
-        proxyScanExternalClientsCmd.parse({ type: 'proxyScanExternalClients' })),
+    proxyScanExternalClients: (chooseFolder = false) => invoke(channels.proxyScanExternalClients, chooseFolder === true),
     proxyCommitExternalImport: (input) => {
         const parsed = proxyCommitExternalImportCmd.safeParse({ ...input, type: 'proxyCommitExternalImport' });
         return parsed.success

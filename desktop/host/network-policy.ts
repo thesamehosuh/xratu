@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ProxyAgent } from 'undici';
 import { isLikelyLocalUrl } from '../../packages/engine/src/endpointGuard';
-import { isOpenCodeHost } from '../../packages/engine/src/local/apiStyle';
 import { setOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { IRANIAN_DIRECT_DOMAINS, muxUserForNode } from '../../packages/engine/src/network/mihomoConfig';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
@@ -242,6 +241,13 @@ function resolveScopedThreadRoute(
     return isIranian ? builtin.iranianThreadRoute : builtin.foreignThreadRoute;
 }
 
+function requireThreadNode(nodeId: string): string {
+    const url = mihomoManager?.isRunning() && mihomoManager.getNodeById(nodeId)?.enabled
+        ? mihomoManager.getMuxProxyUrl(muxUserForNode(nodeId)) : null;
+    if (!url) throw new Error('Selected proxy node is unavailable. Enable it or choose another route.');
+    return url;
+}
+
 export function resolveProxyUrlForRoute(
     targetUrl: string,
     route: ProxyRouteSpec = 'auto',
@@ -277,6 +283,13 @@ export function resolveProxyUrlForRoute(
         return { proxyUrl: null, effectiveRoute: 'direct', effectiveNodeName: 'Direct', usingBuiltIn: false };
     }
 
+    if (currentConfig.proxyMode === 'builtin' && subsystem === 'threads' && effectiveSpec.startsWith('node:')) {
+        return {
+            proxyUrl: requireThreadNode(effectiveSpec.slice(5)), effectiveRoute: 'proxy',
+            effectiveNodeName: mihomoManager?.describeRoute(effectiveSpec), usingBuiltIn: true, enforcesRemoteSsrfGuard: false,
+        };
+    }
+
     // Built-in managed Mihomo multiplexing
     if (currentConfig.proxyMode === 'builtin') {
         if (!mihomoManager || !mihomoManager.isRunning()) {
@@ -297,7 +310,6 @@ export function resolveProxyUrlForRoute(
             }
         }
 
-        const isOc = opts?.isOpenCode ?? (targetUrl ? isOpenCodeHost(targetUrl) : false);
         let muxUser: string;
         if (opts?.isWebTool && !effectiveSpec.startsWith('node:')) {
             // `web` listener user enforces remote IP-CIDR REJECT guards against DNS rebinding/SSRF.
@@ -310,8 +322,6 @@ export function resolveProxyUrlForRoute(
         } else if (effectiveSpec === 'opencode-smart') {
             // OpenCode Smart slot is strictly for OpenCode free models; degrade cleanly for other targets.
             muxUser = opts?.isOpenCode === false ? 'fastest' : 'opencode';
-        } else if (isOc && builtin.opencodeSmartRotation && (effectiveSpec === 'auto' || effectiveSpec === 'proxy' || effectiveSpec === 'fastest')) {
-            muxUser = 'opencode';
         } else if (effectiveSpec === 'fastest') {
             muxUser = 'fastest';
         } else if (effectiveSpec === 'proxy') {
@@ -327,7 +337,7 @@ export function resolveProxyUrlForRoute(
         return {
             proxyUrl: muxUrl,
             effectiveRoute: 'proxy',
-            effectiveNodeName: mihomoManager.describeRoute(effectiveSpec, { isOpenCode: isOc }),
+            effectiveNodeName: mihomoManager.describeRoute(effectiveSpec),
             usingBuiltIn: true,
             enforcesRemoteSsrfGuard: muxUser === 'web',
         };
@@ -477,9 +487,11 @@ export function buildProxyEnvForSubprocess(
                 systemProxy: cachedSystemProxy?.value ?? null,
             }).url;
         }
+    } else if (currentConfig.proxyMode === 'builtin' && subsystem === 'threads' && effectiveSpec.startsWith('node:')) {
+        proxyUrl = requireThreadNode(effectiveSpec.slice(5));
     } else if (currentConfig.proxyMode === 'builtin') {
         if (mihomoManager?.isRunning()) {
-            if (opts?.isOpenCodeCli && (effectiveSpec === 'opencode-smart' || (builtin.opencodeSmartRotation && (effectiveSpec === 'auto' || effectiveSpec === 'proxy' || effectiveSpec === 'fastest')))) {
+            if (opts?.isOpenCodeCli && effectiveSpec === 'opencode-smart') {
                 proxyUrl = mihomoManager.getMuxProxyUrl('opencode');
             } else if (opts?.useDedicatedTerminalPort && (effectiveSpec === 'auto' || effectiveSpec === 'proxy')) {
                 proxyUrl = mihomoManager.getTerminalPortUrl();

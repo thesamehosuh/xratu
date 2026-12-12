@@ -10,7 +10,7 @@
  *   - ~/Applications/Xratu-Desktop.AppImage (keeps one rotating .previous backup)
  *   - ~/.local/share/applications/xratu-desktop.desktop (created if absent)
  *   - ~/.local/share/icons/hicolor/512x512/apps/xratu-desktop.png (updated from asset)
- *   - ~/.local/share/xratu-cli/xratu-cli.cjs + bundled-skills/
+ *   - ~/.local/share/xratu-cli/releases/<hash>/ (CLI, SDK, skills, Hermes integration)
  *   - ~/.local/bin/xratu wrapper script
  */
 
@@ -140,6 +140,12 @@ if (!cliOnly) {
     }
 
     console.log(`Installed AppImage: ${targetAppImage}`);
+    const runtimeDir = path.join(HOME, '.local', 'share', 'xratu-cli');
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    const runtimeFile = path.join(runtimeDir, 'desktop-runtime.json');
+    const runtimeTemp = `${runtimeFile}.tmp-${randomUUID()}`;
+    fs.writeFileSync(runtimeTemp, JSON.stringify({ command: targetAppImage, args: [], cwd: HOME }), { mode: 0o600 });
+    fs.renameSync(runtimeTemp, runtimeFile);
     console.log(`  SHA-256: ${dstHash.slice(0, 16)}…`);
     if (fs.existsSync(prevBackup)) {
         console.log(`  Backup:  ${prevBackup}`);
@@ -147,42 +153,16 @@ if (!cliOnly) {
 }
 
 if (!appOnly) {
-    const cliSrc = path.join(ROOT, 'out', 'desktop', 'host', 'xratu-cli.cjs');
-    const skillsSrc = path.join(ROOT, 'out', 'desktop', 'host', 'bundled-skills');
-    if (!fs.existsSync(cliSrc)) {
-        console.error('Missing out/desktop/host/xratu-cli.cjs. Run without --no-build first.');
-        process.exit(1);
-    }
-
-    const cliDir = path.join(HOME, '.local', 'share', 'xratu-cli');
-    const cliDest = path.join(cliDir, 'xratu-cli.cjs');
-    const skillsDest = path.join(cliDir, 'bundled-skills');
-    fs.mkdirSync(cliDir, { recursive: true });
-    atomicCopyFile(cliSrc, cliDest, 0o644);
-
-    if (fs.existsSync(skillsSrc)) {
-        const skillsTmp = `${skillsDest}.tmp-${randomUUID().slice(0, 8)}`;
-        const skillsOld = `${skillsDest}.old-${randomUUID().slice(0, 8)}`;
-        try {
-            fs.cpSync(skillsSrc, skillsTmp, { recursive: true });
-            if (fs.existsSync(skillsDest)) fs.renameSync(skillsDest, skillsOld);
-            fs.renameSync(skillsTmp, skillsDest);
-            fs.rmSync(skillsOld, { recursive: true, force: true });
-        } catch (err) {
-            fs.rmSync(skillsTmp, { recursive: true, force: true });
-            if (!fs.existsSync(skillsDest) && fs.existsSync(skillsOld)) {
-                fs.renameSync(skillsOld, skillsDest);
-            }
-            throw err;
-        }
-    }
-
-    const binWrapper = path.join(HOME, '.local', 'bin', 'xratu');
-    const wrapperBody = '#!/usr/bin/env bash\nexec node "$HOME/.local/share/xratu-cli/xratu-cli.cjs" "$@"\n';
-    fs.mkdirSync(path.dirname(binWrapper), { recursive: true });
-    const wrapperTmp = `${binWrapper}.tmp-${randomUUID().slice(0, 8)}`;
-    fs.writeFileSync(wrapperTmp, wrapperBody, { mode: 0o755 });
-    fs.renameSync(wrapperTmp, binWrapper);
-
-    console.log(`Installed CLI:      ${binWrapper} -> ${cliDest}`);
+    const source = path.join(ROOT, 'out', 'desktop', 'host');
+    const { cliInstallPaths, refreshCliInstallation } = require(path.join(source, 'cli-install.cjs'));
+    const paths = cliInstallPaths(HOME);
+    const descriptor = path.join(paths.root, 'desktop-runtime.json');
+    const appImage = path.join(HOME, 'Applications', 'Xratu-Desktop.AppImage');
+    const runtime = fs.existsSync(descriptor) && cliOnly
+        ? JSON.parse(fs.readFileSync(descriptor, 'utf8'))
+        : fs.existsSync(appImage) ? { command: appImage, args: [], cwd: HOME }
+            : { command: require('electron'), args: [ROOT], cwd: ROOT };
+    const result = refreshCliInstallation({ ...paths, source, version: pkg.version, runtime });
+    for (const warning of result.warnings) console.warn(warning);
+    console.log(`Installed CLI: ${paths.bin} (generation ${result.generation.slice(0, 12)})`);
 }

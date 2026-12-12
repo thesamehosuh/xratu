@@ -1,11 +1,13 @@
 import {
-    Activity, AlertTriangle, Check, ChevronDown, ChevronUp, Download, Globe, LoaderCircle, PlugZap, Plus, Radar,
+    Activity, AlertTriangle, Check, ChevronDown, ChevronUp, Download, FolderOpen, Globe, LoaderCircle, PlugZap, Plus, Radar,
     RefreshCw, RotateCw, Search, Server, ShieldCheck, Sliders, Trash2, WifiOff, X, Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ErrorCode, Locale, Snapshot } from '../../desktop/shared/contracts';
 import { isCliEngineEnabled } from '../../desktop/shared/orchestration-contracts';
-import { isOpenCodeHost } from '../../packages/engine/src/local/apiStyle';
+import { isOpenCodeFreeModel } from '../../packages/engine/src/engines/cliEngines';
+import { normalizeOpenCodeModelSlug } from '../../packages/engine/src/network/smartHunter';
+import { useProxyNodes } from './useProxyNodes';
 import {
     defaultNetworkConfig,
     normalizeBuiltinProxyConfig,
@@ -23,7 +25,7 @@ import {
     type TlsFragmentMode,
 } from '../../desktop/shared/network';
 import { strings } from '../../desktop/shared/strings';
-import { AnimatedBeamWire, MotionTransitionPanel, RollingNumber, useSlidingIndicator } from './components/motion/primitives';
+import { AnimatedBeamWire, MotionTransitionPanel, useSlidingIndicator } from './components/motion/primitives';
 import { Dropdown } from './components/Dropdown';
 import { ProxyRoutePicker } from './components/ProxyRoutePicker';
 import { InfoTip, SettingsEmptyState, SettingsRow, SettingsSegmented, SettingsSwitch } from './components/SettingsControls';
@@ -325,11 +327,11 @@ export function DesktopNetworkSettings({
         }
     };
 
-    const handleScanExternalClients = useCallback(async () => {
+    const handleScanExternalClients = useCallback(async (chooseFolder = false) => {
         setScanningClients(true);
         setStudioMessage(null);
         try {
-            const res = await window.workspace.proxyScanExternalClients();
+            const res = await window.workspace.proxyScanExternalClients(chooseFolder);
             if (res.status === 'proxyExternalScan') {
                 setExternalScan({ token: res.token, items: res.items });
                 setSelectedExternalIds(new Set(res.items.filter((it) => !it.alreadyImported).map((it) => it.id)));
@@ -484,7 +486,7 @@ export function DesktopNetworkSettings({
     const handleTestNodes = async () => {
         setTestingNodes(true);
         try {
-            const res = await window.workspace.proxyTestNodes({ target: 'general', limit: 48 });
+            const res = await window.workspace.proxyTestNodes({ target: 'general' });
             if (res.status === 'proxyStatus') {
                 setLocalProxyStatus(res.proxy);
                 if (res.proxy.coreState !== 'running') {
@@ -516,27 +518,43 @@ export function DesktopNetworkSettings({
         }
     };
 
+    const activeConnection = snapshot?.connections?.find(c => c.id === snapshot.activeConnectionId);
+    const zenConnection = [activeConnection, ...(snapshot?.connections ?? [])].find(c =>
+        c && isOpenCodeFreeModel({ engineId: 'xratu', endpoint: c.endpoint, model: c.model }));
+    const cliModel = snapshot?.engineConfig?.cliModels?.opencode;
+    const cliEnabled = isCliEngineEnabled(snapshot?.engineConfig, 'opencode');
+    const useOpenCodeCli = cliEnabled && (snapshot?.engineConfig?.activeEngine === 'opencode' || !zenConnection);
+    const selectedOpenCodeModel = normalizeOpenCodeModelSlug(useOpenCodeCli ? cliModel : zenConnection?.model);
+    const hasOpenCodeConfigured = useOpenCodeCli
+        ? isOpenCodeFreeModel({ engineId: 'opencode', model: selectedOpenCodeModel })
+        : Boolean(zenConnection);
+
     const handleHuntOpenCode = async () => {
         setHuntingNodes(true);
         setStudioMessage(null);
         try {
-            const activeConn = snapshot?.connections?.find((c) => c.id === snapshot.activeConnectionId);
-            const selectedOpenCodeModel = snapshot?.engineConfig?.cliModels?.opencode
-                || (activeConn && isOpenCodeHost(activeConn.endpoint) ? activeConn.model : undefined);
             const res = await window.workspace.proxyFindWorkingNode({
                 target: 'opencode',
-                ...(selectedOpenCodeModel ? { model: selectedOpenCodeModel } : {}),
+                model: selectedOpenCodeModel, useOpenCodeCli,
             });
             if (res.status === 'proxyStatus') {
                 setLocalProxyStatus(res.proxy);
-                if (res.selectedNodeName) {
+                if (res.selectedNodeName && res.selectedNodeId) {
+                    if (!res.proxy.builtinConfig.opencodeSmartRotation) {
+                        const pin = await window.workspace.proxySetSubsystemRoute('threads',
+                            res.selectedNodeId === 'DIRECT' ? 'direct' : `node:${res.selectedNodeId}`, 'opencode-free');
+                        if (pin.status === 'error') {
+                            setStudioMessage({ tone: 'error', text: pin.detail ?? labels[pin.code] });
+                            return;
+                        }
+                        if (pin.status === 'proxyStatus') setLocalProxyStatus(pin.proxy);
+                    }
                     setStudioMessage({ tone: 'ok', text: `${labels.proxyHuntSwitchedLabel} ${res.selectedNodeName}` });
                 } else {
+                    if (res.message === 'aborted') return;
                     const reason = res.message === 'core_not_running'
                         ? labels.proxyEngineNotRunningError
-                        : res.message === 'exhausted' || !res.message
-                            ? labels.proxyHuntNoNodesError
-                            : res.message;
+                        : res.message === 'timeout' ? labels.proxyHuntTimeout : labels.proxyHuntNoNodesError;
                     setStudioMessage({ tone: 'error', text: reason });
                 }
             } else if (res.status === 'error') {
@@ -567,7 +585,7 @@ export function DesktopNetworkSettings({
         () => subscriptions.filter((s) => s.sourceType === 'url' && s.enabled).length,
         [subscriptions],
     );
-    const allNodes = useMemo(() => proxyStatus?.nodes ?? [], [proxyStatus?.nodes]);
+    const allNodes = useProxyNodes(proxyStatus?.nodes, hasOpenCodeConfigured ? selectedOpenCodeModel : null, useOpenCodeCli);
     const enabledNodes = useMemo(() => allNodes.filter((n) => n.enabled), [allNodes]);
     const onlineNodesCount = useMemo(
         () => allNodes.filter((n) => n.enabled && n.latencyMs !== null).length,
@@ -627,13 +645,6 @@ export function DesktopNetworkSettings({
     ];
 
     const hunt = proxyStatus?.hunt ?? null;
-    const hasOpenCodeConfigured = useMemo(() => {
-        if (isCliEngineEnabled(snapshot?.engineConfig, 'opencode')) return true;
-        if ((snapshot?.connections ?? []).some((c) => isOpenCodeHost(c.endpoint) && !/\/zen\/go(?:\/|$)/i.test(c.endpoint))) {
-            return true;
-        }
-        return false;
-    }, [snapshot?.connections, snapshot?.engineConfig]);
     const isHuntingActive = Boolean(hunt?.active && hunt.phase === 'hunting' && (hunt.target !== 'opencode' || hasOpenCodeConfigured));
     const isBuiltinActive = mode === 'builtin' && !offline;
     const canTestNodes = isBuiltinActive && coreState === 'running' && enabledNodes.length > 0;
@@ -890,6 +901,16 @@ export function DesktopNetworkSettings({
                                         onClick={() => void handleScanExternalClients()}
                                     >
                                         {scanningClients ? <LoaderCircle size={13} className="spinning" /> : <Download size={13} />}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="ghost-btn small xratu-refresh-btn"
+                                        disabled={scanningClients || committingExternal}
+                                        aria-label={labels.proxyImportClientFolder}
+                                        title={labels.proxyImportClientFolder}
+                                        onClick={() => void handleScanExternalClients(true)}
+                                    >
+                                        <FolderOpen size={13} aria-hidden="true" />
                                     </button>
                                     {enabledUrlSubsCount > 1 && (
                                         <button
@@ -1153,7 +1174,7 @@ export function DesktopNetworkSettings({
                                             className="ghost-btn small xratu-refresh-btn"
                                             disabled={huntingNodes || !canTestNodes}
                                             aria-label={labels.proxyHuntOpenCodeBtn}
-                                            title={labels.proxyHuntOpenCodeBtn}
+                                            title={`${labels.proxyHuntOpenCodeBtn} · ${selectedOpenCodeModel}`}
                                             onClick={() => void handleHuntOpenCode()}
                                         >
                                             {huntingNodes ? <LoaderCircle size={13} className="spinning" /> : <Radar size={13} />}
@@ -1252,7 +1273,7 @@ export function DesktopNetworkSettings({
                                         ) : (
                                             <>
                                                 <ul className="xratu-card-list xratu-proxy-node-bench">
-                                                    {filteredNodes.slice(0, 120).map((node) => {
+                                                    {filteredNodes.map((node) => {
                                                         const isActive = proxyStatus?.activeNodeId === node.id;
                                                         const isOcActive = proxyStatus?.opencodeNodeId === node.id;
                                                         const isPinging = pingingNodeId === node.id;
@@ -1272,7 +1293,7 @@ export function DesktopNetworkSettings({
                                                                         )}
                                                                         {node.latencyMs !== null ? (
                                                                             <span className={`xratu-proxy-ms${node.latencyMs > 350 ? ' is-slow' : ''}`} dir="ltr">
-                                                                                <RollingNumber value={node.latencyMs} suffix="ms" />
+                                                                                {node.latencyMs}ms
                                                                             </span>
                                                                         ) : node.testedAt !== null ? (
                                                                             <span className="desktop-eco-pill is-muted">{labels.proxyNodeTimeout}</span>
@@ -1286,6 +1307,9 @@ export function DesktopNetworkSettings({
                                                                             <span className="desktop-eco-pill is-muted">
                                                                                 {labels.proxyNodeLimited}{cooldownText ? ` · ${cooldownText}` : ''}
                                                                             </span>
+                                                                        )}
+                                                                        {hasOpenCodeConfigured && node.opencodeStatus === 'geo_blocked' && (
+                                                                            <span className="desktop-eco-pill is-muted">{labels.proxyNodeBlocked}</span>
                                                                         )}
                                                                         {hasOpenCodeConfigured && node.opencodeStatus === 'dead' && (
                                                                             <span className="desktop-eco-pill is-muted">{labels.proxyNodeDead}</span>
@@ -1556,7 +1580,10 @@ export function DesktopNetworkSettings({
                                                 checked={builtinCfg.opencodeSmartRotation}
                                                 disabled={saving}
                                                 label={labels.proxyOpenCodeSmartTitle}
-                                                onChange={(next) => void persistBuiltinPatch({ opencodeSmartRotation: next })}
+                                                onChange={(next) => void persistBuiltinPatch({
+                                                    opencodeSmartRotation: next,
+                                                    opencodeFreeThreadRoute: next ? 'opencode-smart' : 'auto',
+                                                })}
                                             />
                                         )}
                                     />

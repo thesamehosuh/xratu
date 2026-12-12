@@ -29,8 +29,11 @@ export interface XratuHealth {
     readonly version: string;
     readonly pid: number;
     readonly headless: boolean;
+    readonly nativeHostPid?: number;
     readonly currentSeq?: number;
     readonly capabilities: XratuCapabilities;
+    /** Optional API extensions supported by this server build. */
+    readonly apiFeatures?: readonly string[];
 }
 
 export interface XratuConnectOptions {
@@ -48,6 +51,8 @@ export interface XratuConnectOptions {
     readonly fetchImpl?: typeof fetch;
     /** Default request timeout in milliseconds (default 60000). */
     readonly timeoutMs?: number;
+    /** Built-in proxy use for high-level SDK turns (default false). Desktop settings are unchanged. */
+    readonly builtinProxyEnabled?: boolean;
 }
 
 export interface XratuCommand {
@@ -141,6 +146,21 @@ export interface XratuPendingQuestion {
     readonly createdAt: number;
 }
 
+export interface XratuPendingSecretRequest {
+    readonly requestId: string;
+    readonly label: string;
+    readonly reason: string;
+    readonly url?: string;
+    readonly delivery: 'file';
+    readonly fields?: readonly {
+        readonly name: string;
+        readonly label: string;
+        readonly secret?: boolean;
+        readonly placeholder?: string;
+    }[];
+    readonly createdAt: number;
+}
+
 export interface XratuThreadMessage {
     readonly id: string;
     readonly role: 'user' | 'assistant';
@@ -168,15 +188,18 @@ export interface XratuActiveRun {
     readonly createdAt: number;
     readonly pendingApproval?: XratuPendingApproval | null;
     readonly pendingQuestion?: XratuPendingQuestion | null;
+    readonly pendingSecretRequest?: XratuPendingSecretRequest | null;
     readonly [key: string]: unknown;
 }
 
 export interface XratuThreadSnapshot {
+    readonly externalOrigin?: boolean;
     readonly projectId: string;
     readonly sessionId: string | null;
     readonly title?: string | null;
     readonly model: string | null;
     readonly engineId?: XratuEngineId;
+    readonly proxyRoute?: import('./proxy-types.js').XratuProxyRoute;
     readonly messages: readonly XratuThreadMessage[];
     readonly run: XratuActiveRun | null;
     readonly worktreePath?: string;
@@ -191,7 +214,13 @@ export interface XratuServiceEvent {
 }
 
 export interface XratuRunOptions {
+    /** Override the client's built-in proxy policy for this turn (default false). */
+    readonly builtinProxyEnabled?: boolean;
+    /** Explicit Xratu-managed route; takes priority over the client's on/off default. */
+    readonly proxyRoute?: import('./proxy-types.js').XratuProxyRoute;
     readonly prompt: string;
+    /** Caller-owned UUID, useful for recovering/cancelling a start whose HTTP response was lost. */
+    readonly runId?: string;
     /** Existing project ID. If omitted, `projectPath` is opened or the active/scratch project is used. */
     readonly projectId?: string;
     /** Filesystem path to open as a project before running. */
@@ -219,7 +248,7 @@ export interface XratuRunOptions {
 }
 
 export interface XratuRunWaitResult {
-    readonly outcome: 'completed' | 'failed' | 'stopped' | 'interrupted' | 'needs_approval' | 'needs_answer' | 'timeout';
+    readonly outcome: 'completed' | 'failed' | 'stopped' | 'interrupted' | 'needs_approval' | 'needs_answer' | 'needs_secret' | 'timeout';
     readonly projectId: string;
     readonly sessionId: string;
     readonly runId: string;
@@ -227,6 +256,7 @@ export interface XratuRunWaitResult {
     readonly thread: XratuThreadSnapshot;
     readonly pendingApproval?: XratuPendingApproval | null;
     readonly pendingQuestion?: XratuPendingQuestion | null;
+    readonly pendingSecretRequest?: XratuPendingSecretRequest | null;
 }
 
 export interface XratuMcpTool {

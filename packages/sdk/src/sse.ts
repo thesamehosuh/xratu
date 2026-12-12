@@ -48,7 +48,9 @@ export async function* openXratuEventStream(
             const { value, done } = await reader.read();
             if (done) break;
             // Normalize CRLF to LF so both \n\n and \r\n\r\n SSE delimiters parse cleanly.
-            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+            buffer += decoder.decode(value, { stream: true });
+            // Normalize after concatenation: a CRLF can straddle network chunks.
+            buffer = buffer.replace(/\r\n/g, '\n');
 
             while (true) {
                 const boundary = buffer.indexOf('\n\n');
@@ -66,6 +68,12 @@ export async function* openXratuEventStream(
                 if (dataLines.length === 0) continue;
                 try {
                     const parsed = JSON.parse(dataLines.join('\n')) as XratuServiceEvent;
+                    // The server's gap control frame has no seq. Surface it instead of
+                    // silently skipping lost events; currentSeq is its recovery cursor.
+                    if (parsed?.type === 'gap' && typeof parsed.currentSeq === 'number') {
+                        yield { ...parsed, seq: parsed.currentSeq };
+                        continue;
+                    }
                     if (parsed && typeof parsed.type === 'string' && typeof parsed.seq === 'number') {
                         yield parsed;
                     }

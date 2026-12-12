@@ -87,6 +87,7 @@ export interface ServiceCoreOptions {
     readonly dataDirectory: string;
     readonly defaultLocale: Locale;
     readonly headless?: boolean;
+    readonly nativeHostPid?: number;
     readonly hasBrowserCapability?: boolean;
     readonly hasKeyringCapability?: boolean;
     readonly externalApiOverride?: Partial<ExternalApiConfig>;
@@ -368,7 +369,8 @@ threads.cliSessions.configureAntigravity({
 const mihomoManager = new MihomoManager({
     dataDir: boot[0],
     emitEvent,
-    keyring: {
+    autoStart: !options.headless,
+    keyring: options.keyring ? {
         seal: async (ownerId, endpoint, key) => {
             const res = await keyring({ operation: 'seal', payload: { ownerId, endpoint, key } });
             return res?.outcome === 'sealed' ? res.sealed : undefined;
@@ -377,7 +379,7 @@ const mihomoManager = new MihomoManager({
             const res = await keyring({ operation: 'unseal', ownerId, endpoint, sealed });
             return res?.outcome === 'unsealed' ? res.key : undefined;
         },
-    },
+    } : undefined,
     getNetworkConfig: () => getActiveNetworkConfig(),
     saveBuiltinConfig: async (nextBuiltin) => {
         const cur = getActiveNetworkConfig();
@@ -496,6 +498,7 @@ const externalApiServer = new ExternalApiServer(
     {
         dataDir: boot[0],
         headless: options.headless,
+        nativeHostPid: options.nativeHostPid,
         handle: (cmd, external) => handle(cmd, external),
         subscribeEvents,
         getCurrentEventSeq: () => eventSeq,
@@ -969,7 +972,7 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
                 model: command.model ?? fallbackModel,
                 useOpenCodeCli: command.useOpenCodeCli,
                 limit: command.limit,
-                passive: command.passive,
+                passive: command.passive, signal,
             }),
         };
     }
@@ -983,14 +986,14 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
             endpoint: command.targetUrl,
             model: command.model ?? fallbackModel,
             useOpenCodeCli: command.useOpenCodeCli,
-            excludeCurrentNode: command.excludeCurrentNode,
+            excludeCurrentNode: command.excludeCurrentNode, signal,
             threadId: command.sessionId,
-            wallClockMs: command.useOpenCodeCli ? undefined : 14_000,
+            wallClockMs: command.target === 'opencode' ? undefined : 14_000,
         });
         if (outcome.found && outcome.nodeId && command.bindToThread && command.projectId && command.sessionId) {
             const proj = await store.getProject(command.projectId);
             if (proj) {
-                await threads.setThreadProxyRoute(proj, command.sessionId, `node:${outcome.nodeId}`);
+                await threads.setThreadProxyRoute(proj, command.sessionId, outcome.nodeId === 'DIRECT' ? 'direct' : `node:${outcome.nodeId}`);
             }
         }
         return {
@@ -1006,6 +1009,15 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
     if (command.type === 'proxySetThreadRoute') {
         const proj = await store.getProject(command.projectId);
         if (!proj) return { status: 'error', code: 'invalidRequest' };
+        if (command.route !== 'direct' && getActiveNetworkConfig().proxyMode === 'builtin') {
+            const proxy = mihomoManager.getStatus();
+            if (proxy.vaultState === 'locked' || proxy.vaultState === 'error') {
+                return { status: 'error', code: 'invalidRequest', detail: 'Saved proxy subscriptions cannot be unlocked in this server. Use the Desktop keyring-backed API service.' };
+            }
+            if (!await mihomoManager.ensureCoreRunning()) {
+                return { status: 'error', code: 'serviceUnavailable', detail: mihomoManager.getStatus().coreError ?? 'The built-in proxy core could not start.' };
+            }
+        }
         if (command.providerScope) {
             await mihomoManager.setProviderScopeRoute(command.providerScope, command.route);
             return threads.setThreadProxyRoute(proj, command.sessionId, 'inherit');
@@ -1037,7 +1049,7 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         return { status: 'proxyStatus', proxy: await mihomoManager.restartCore() };
     }
     if (command.type === 'proxyScanExternalClients') {
-        const scanned = await mihomoManager.scanExternalClients();
+        const scanned = await mihomoManager.scanExternalClients({ clientFolder: command.clientFolder });
         return { status: 'proxyExternalScan', token: scanned.token, items: scanned.items };
     }
     if (command.type === 'proxyCommitExternalImport') {
@@ -2149,6 +2161,9 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         }
         const result = await threads.navigate(project, navigation.data);
         if ('sessionId' in result) {
+            if (navigation.data.type === 'newThread' && navigation.data.select === false) {
+                return threads.handle(project, { type: 'readThread', projectId: targetProjectId, sessionId: result.sessionId });
+            }
             return store.handle({ type: 'selectThread', projectId: targetProjectId, sessionId: result.sessionId });
         }
         if ('deletedSessionId' in result) {

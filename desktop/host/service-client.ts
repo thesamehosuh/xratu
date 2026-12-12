@@ -14,6 +14,7 @@ import {
     type BrowserBrokerRequest, type BrowserResultReply,
 } from '../shared/workflow-contracts';
 import { isAllowedModelEndpoint, isOAuthStorageEndpoint } from '../shared/model-connection';
+import type { ExternalApiConfig } from '../shared/api-contracts';
 
 const unavailable: Reply = { status: 'error', code: 'serviceUnavailable' };
 const defaultRequestTimeout = 25_000;
@@ -99,10 +100,13 @@ export class ProjectService {
         private readonly onLost: () => void,
         private readonly onEvent: (event: ServiceEvent) => void = () => undefined,
         private readonly onBrowserBroker?: (req: BrowserBrokerRequest) => Promise<BrowserResultReply>,
+        private readonly apiOnly = false,
+        private readonly apiConfig?: Partial<ExternalApiConfig>,
     ) {}
 
     private start(): UtilityProcess {
-        const child = utilityProcess.fork(this.entry, [this.dataDirectory, this.defaultLocale], {
+        const child = utilityProcess.fork(this.entry, [this.dataDirectory, this.defaultLocale,
+            ...(this.apiOnly ? ['--api-only', JSON.stringify(this.apiConfig ?? {})] : [])], {
             serviceName: 'Xratu Project Service',
         });
         this.child = child;
@@ -202,7 +206,10 @@ export class ProjectService {
         const id = randomUUID();
         const message = serviceRequest.parse({ id, command });
         const { promise, resolve } = Promise.withResolvers<Reply>();
-        const timeoutMs = longRunningCommandTypes.has(command.type) ? longRequestTimeout : defaultRequestTimeout;
+        // CLI pool checks run up to three standalone probes at a time. Results
+        // stream while they run, even if several batches hit the 25s timeout.
+        const timeoutMs = command.type === 'proxyTestNodes' && command.useOpenCodeCli
+            ? 15 * 60_000 : longRunningCommandTypes.has(command.type) ? longRequestTimeout : defaultRequestTimeout;
         const timer = setTimeout(() => {
             const entry = this.pending.get(id);
             if (!entry) return;

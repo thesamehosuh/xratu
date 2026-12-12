@@ -19,6 +19,18 @@ import { t, tf, tOrRaw } from './i18n';
 type McpTab = 'servers' | 'marketplace';
 type MarketplaceEntry = DesktopMarketplaceState['entries'][number];
 
+export function hasMarketplaceServer(entry: MarketplaceEntry, servers: readonly McpServerView[]): boolean {
+    const install = entry.install;
+    return servers.some(server => {
+        if (!install) return server.name.toLowerCase() === entry.serverName.toLowerCase();
+        if (install.kind === 'remote') {
+            return server.url?.replace(/\/+$/, '') === install.url.replace(/\/+$/, '');
+        }
+        return server.command === install.command && (server.args?.length ?? 0) === install.args.length
+            && install.args.every((arg, index) => server.args?.[index] === arg);
+    });
+}
+
 interface ServerDraft {
     originalName: string | null;
     originalSource: 'global' | 'workspace' | null;
@@ -389,7 +401,7 @@ export function DesktopMcpSettings({
     }, [marketplace, marketQuery, marketTag, language]);
 
     const openInstallModal = (entry: MarketplaceEntry) => {
-        if (!entry.install) return;
+        if (!entry.install || hasMarketplaceServer(entry, servers)) return;
         const envValues: Record<string, string> = {};
         if (entry.install.kind === 'stdio') {
             for (const v of entry.install.envVars ?? []) {
@@ -409,7 +421,7 @@ export function DesktopMcpSettings({
         if (!installModal || !installModal.entry.install) return;
         const { entry, name, target, envValues } = installModal;
         const install = entry.install;
-        if (!install) return;
+        if (!install || hasMarketplaceServer(entry, servers)) return;
         const cleanName = uniqueServerName(name.trim() || entry.serverName, target);
         let payload: McpServerPayload;
         if (install.kind === 'remote') {
@@ -462,7 +474,11 @@ export function DesktopMcpSettings({
         const reply = await window.workspace.detectMcpInstall(entry.id).catch(() => undefined);
         setDetectingId(null);
         if (reply?.status === 'mcpMarketplaceDetection' && reply.install) {
-            openInstallModal({ ...entry, install: reply.install });
+            const detected = { ...entry, install: reply.install };
+            setMarketplace(current => current && ({
+                ...current, entries: current.entries.map(item => item.id === entry.id ? detected : item),
+            }));
+            openInstallModal(detected);
         }
     };
 
@@ -894,7 +910,12 @@ export function DesktopMcpSettings({
                                         <article key={entry.id} className="xratu-market-card">
                                             <div className="xratu-market-card-top">
                                                 <strong className="xratu-market-card-title" dir="auto">{displayTitle}</strong>
-                                                {entry.install ? (
+                                                {hasMarketplaceServer(entry, servers) ? (
+                                                    <span className="desktop-eco-pill is-accent">
+                                                        <Check size={12} aria-hidden="true" />
+                                                        {labels.mcpMarketAdded}
+                                                    </span>
+                                                ) : entry.install ? (
                                                     <button
                                                         type="button"
                                                         className="settings-ghost-action xratu-market-add-btn"

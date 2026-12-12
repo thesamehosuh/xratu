@@ -550,7 +550,7 @@ export interface WorkspaceBridge {
     proxySetDownloadRoute(downloadId: string, route: ProxyRouteSpec): Promise<BridgeReply>;
     proxyApplyPendingReload(): Promise<BridgeReply>;
     proxyRestartCore(): Promise<BridgeReply>;
-    proxyScanExternalClients(): Promise<BridgeReply>;
+    proxyScanExternalClients(chooseFolder?: boolean): Promise<BridgeReply>;
     proxyCommitExternalImport(input: ProxyCommitExternalImportInput): Promise<BridgeReply>;
     readThread(projectId: string, sessionId?: string): Promise<BridgeReply>;
     setComposerModel(projectId: string, sessionId: string | null, selection: ComposerModelSelection): Promise<BridgeReply>;

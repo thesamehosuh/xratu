@@ -527,7 +527,6 @@ export function InputBar({
         }
     }, [pickerOpen, models, modelCapabilities, modelPings, onPingModel]);
     const [attachMenuOpen, setAttachMenuOpen] = useState(false);
-    const [attachMenuCollapsed, setAttachMenuCollapsed] = useState(false);
     const [uncontrolledAttachments, setUncontrolledAttachments] = useState<ComposerAttachment[]>(initialDraft.attachments);
     const attachments = draftAttachments?.value ?? uncontrolledAttachments;
     const setAttachments = draftAttachments?.onChange ?? setUncontrolledAttachments;
@@ -611,50 +610,10 @@ export function InputBar({
     const attachBtnRef = useRef<HTMLButtonElement | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const composerRef = useRef<HTMLDivElement | null>(null);
-    const inputBarRef = useRef<HTMLDivElement>(null);
     const ctxMeterRef = useRef<HTMLSpanElement>(null);
     const [ctxHoverPos, setCtxHoverPos] = useState<{ left: number; bottom: number } | null>(null);
     const policyRef = useRef<HTMLDivElement>(null);
     const [policyOpen, setPolicyOpen] = useState<'mode' | 'approval' | null>(null);
-
-    // Hold the composer open across pointerdown -> click when clicking any interactive
-    // button/control outside the dock so collapsing never shifts the target under the cursor.
-    useEffect(() => {
-        let releaseTimer: number | null = null;
-        const release = () => {
-            if (releaseTimer !== null) window.clearTimeout(releaseTimer);
-            releaseTimer = window.setTimeout(() => {
-                releaseTimer = null;
-                inputBarRef.current?.classList.remove('composer-hold-open');
-            }, 60);
-        };
-        const onPointerDown = (event: MouseEvent) => {
-            const bar = inputBarRef.current;
-            if (!bar) return;
-            const dock = bar.closest('.compose-dock');
-            if (!dock || !dock.matches(':focus-within')) return;
-            const target = event.target instanceof Element ? event.target : null;
-            if (!target || dock.contains(target)) return;
-            const interactive = target.closest(
-                'button, a, summary, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"], [role="switch"], [role="radio"], [role="checkbox"], label',
-            );
-            if (!interactive) return;
-            if (releaseTimer !== null) {
-                window.clearTimeout(releaseTimer);
-                releaseTimer = null;
-            }
-            bar.classList.add('composer-hold-open');
-        };
-        document.addEventListener('mousedown', onPointerDown, true);
-        document.addEventListener('mouseup', release, true);
-        window.addEventListener('blur', release);
-        return () => {
-            if (releaseTimer !== null) window.clearTimeout(releaseTimer);
-            document.removeEventListener('mousedown', onPointerDown, true);
-            document.removeEventListener('mouseup', release, true);
-            window.removeEventListener('blur', release);
-        };
-    }, []);
 
     const showCtxHover = useCallback(() => {
         const el = ctxMeterRef.current;
@@ -1481,7 +1440,7 @@ export function InputBar({
         : (serviceTier && serviceTier !== 'standard' ? serviceTier : null);
 
     return (
-        <div ref={inputBarRef} className={`input-bar${followUp ? ' is-follow-up' : ''}${engineOpen || pickerOpen || policyOpen || branchPicker || slashTrigger ? ' menu-open' : ''}${attachMenuCollapsed ? ' attachment-menu-collapsed' : ''}`}>
+        <div className={`input-bar${followUp ? ' is-follow-up' : ''}${engineOpen || pickerOpen || policyOpen || branchPicker || slashTrigger ? ' menu-open' : ''}`}>
             {(showSummary || proxySlot || statusSlot || onTogglePlan || onToggleYolo) && <div className="composer-prelude">
                 {showSummary && <dl className="composer-summary">
                     <div className="composer-summary-item composer-summary-model">
@@ -1697,7 +1656,6 @@ export function InputBar({
                                 value={value}
                                 maxLength={textLimit}
                                 autoFocus={autoFocus ?? !followUp}
-                                onFocus={() => setAttachMenuCollapsed(false)}
                                 onBlur={() => { pendingKeyboardSteer.current = null; }}
                                 onChange={onValueChange}
                                 onKeyDown={onKeyDown}
@@ -1744,7 +1702,6 @@ export function InputBar({
                         ref={attachBtnRef}
                         onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
                         onClick={() => {
-                            setAttachMenuCollapsed((composerRef.current?.querySelector('.composer-actions')?.getBoundingClientRect().height ?? 36) < 2);
                             setAttachMenuOpen((open) => !open);
                         }}
                         aria-haspopup="menu"
@@ -1809,7 +1766,6 @@ export function InputBar({
                         className="sr-only"
                         onChange={(e) => {
                             if (e.target.files && e.target.files.length > 0) {
-                                setAttachMenuCollapsed(false);
                                 void addFiles(e.target.files);
                             }
                             e.target.value = '';

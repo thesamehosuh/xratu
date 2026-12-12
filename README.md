@@ -31,6 +31,13 @@ npm run package
 
 Installers are written to `out/installers/`. Pre-release builds are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may ask for confirmation on first launch.
 
+Packaged startup refreshes the `xratu` CLI and its bundled SDK automatically.
+For **one Hermes-managed plugin** with `/model` and `/proxy`, run `npm run package:hermes`
+and use the local install command it prints in a fresh profile. Catalog publication is pending.
+Existing Desktop-managed profiles can keep using `xratu integrations hermes install`.
+Use one method per profile. See [the Hermes integration guide](integrations/hermes/README.md)
+for setup, updates and supported capabilities.
+
 ## Verification
 
 ```sh

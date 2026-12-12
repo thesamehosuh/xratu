@@ -6,13 +6,14 @@
  *
  * Security & Privacy guarantees:
  *  - Strictly read-only: NEVER modifies or deletes source client files.
- *  - Rejects symlinks, files > 4 MiB, and path-traversal filenames.
+ *  - Rejects symlink files and path traversal. Text is bounded at 4 MiB, SQLite at 64 MiB.
  *  - Never exposes raw subscription URLs, tokens, or node secrets to callers
  *    of public preview views (`ExternalProxyImportPreview`).
  *  - Reuses `parseSubscriptionPayload` so every imported node passes the same
  *    strict allowlist, private-IP blocking, and deterministic ASCII ID rules.
  */
 
+import { readV2rayDatabase, v2rayProfiles } from './v2rayN';
 import { createHash } from 'node:crypto';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import * as os from 'node:os';
@@ -51,6 +52,7 @@ export interface DiscoverClientOptions {
     appDataDir?: string;
     localAppDataDir?: string;
     platform?: NodeJS.Platform;
+    clientFolder?: string;
 }
 
 const MAX_READ_BYTES = 4 * 1024 * 1024;
@@ -60,7 +62,7 @@ async function readRegularFileBounded(filePath: string): Promise<string | null> 
     try {
         const st = await lstat(filePath);
         if (!st.isFile() || st.size === 0 || st.size > MAX_READ_BYTES) return null;
-        return await readFile(filePath, 'utf8');
+        return (await readFile(filePath, 'utf8')).replace(/^\uFEFF/, '');
     } catch {
         return null;
     }
@@ -377,6 +379,10 @@ function candidateId(client: string, sourceKey: string): string {
     return `ext-${hash}`;
 }
 
+function inlineKey(nodes: NormalizedProxyNode[]): string {
+    return createHash('sha256').update(JSON.stringify(nodes.map(n => n.mihomo))).digest('hex');
+}
+
 function deriveUrlName(url: string, fallback: string): string {
     try {
         return new URL(url).hostname || fallback;
@@ -400,7 +406,7 @@ async function scanClashIndexClient(
         // Skip Clash Verge helper items (merge, script, rules, proxies-override, groups)
         if (item.type && item.type !== 'remote' && item.type !== 'local') continue;
 
-        const fileRel = item.file || (item.id ? `${item.id}.yaml` : undefined);
+        const fileRel = item.file || (item.id || item.uid ? `${item.id || item.uid}.yaml` : undefined);
         const filePath = fileRel ? safeChildPath(profilesDir, fileRel) : null;
         const cachedYaml = filePath ? await readRegularFileBounded(filePath) : null;
         const parsedNodes = cachedYaml ? parseSubscriptionPayload(cachedYaml).nodes : [];
@@ -428,7 +434,7 @@ async function scanClashIndexClient(
         } else if (parsedNodes.length > 0 && cachedYaml) {
             const label = (item.name?.trim() || `${clientName} (${parsedNodes.length})`).slice(0, 120);
             out.push({
-                id: candidateId(clientName, `${fileRel ?? label}:${parsedNodes.map((n) => n.id).join(',')}`),
+                id: candidateId(clientName, `${fileRel ?? label}:${inlineKey(parsedNodes)}`),
                 client: clientName,
                 name: label,
                 sourceType: 'inline',
@@ -459,7 +465,7 @@ async function scanFlClash(baseDir: string, out: DiscoveredClientProfile[]): Pro
         if (out.length >= MAX_PROFILES) break;
         if (!p || typeof p !== 'object') continue;
         const rec = p as Record<string, unknown>;
-        const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+        const id = typeof rec.id === 'string' || typeof rec.id === 'number' ? String(rec.id).trim() : '';
         const label = typeof rec.label === 'string' ? rec.label.trim() : '';
         const url = typeof rec.url === 'string' ? rec.url.trim() : '';
         const filePath = id ? safeChildPath(profilesDir, `${id}.yaml`) : null;
@@ -487,7 +493,7 @@ async function scanFlClash(baseDir: string, out: DiscoveredClientProfile[]): Pro
             });
         } else if (nodes.length > 0 && cachedYaml) {
             out.push({
-                id: candidateId('FlClash', `${id || label}:${nodes.map((n) => n.id).join(',')}`),
+                id: candidateId('FlClash', `${id || label}:${inlineKey(nodes)}`),
                 client: 'FlClash',
                 name: (label || `FlClash (${nodes.length})`).slice(0, 120),
                 sourceType: 'inline',
@@ -507,7 +513,7 @@ async function scanNekorayGroups(clientName: string, groupsDir: string, out: Dis
     } catch {
         return;
     }
-    for (const file of entries.slice(0, 40)) {
+    for (const file of entries) {
         if (out.length >= MAX_PROFILES) break;
         if (!file.endsWith('.json')) continue;
         const raw = await readRegularFileBounded(path.join(groupsDir, file));
@@ -535,34 +541,33 @@ async function scanNekorayGroups(clientName: string, groupsDir: string, out: Dis
     }
 }
 
-async function scanV2rayNConfig(configFile: string, out: DiscoveredClientProfile[]): Promise<void> {
-    const raw = await readRegularFileBounded(configFile);
-    if (!raw) return;
-    try {
-        const parsed = JSON.parse(raw) as { subItem?: unknown };
-        if (!Array.isArray(parsed.subItem)) return;
-        for (const item of parsed.subItem) {
-            if (out.length >= MAX_PROFILES) break;
-            if (!item || typeof item !== 'object') continue;
-            const rec = item as Record<string, unknown>;
-            const url = typeof rec.url === 'string' ? rec.url.trim() : '';
-            if (!/^https?:\/\/[^\s]+$/i.test(url)) continue;
-            const name = typeof rec.remarks === 'string' && rec.remarks.trim()
-                ? rec.remarks.trim()
-                : deriveUrlName(url, 'v2rayN');
-            out.push({
-                id: candidateId('v2rayN', url),
-                client: 'v2rayN',
-                name: name.slice(0, 120),
-                sourceType: 'url',
-                rawSource: url,
-                maskedSource: maskSubscriptionSource(url, 'url'),
-                nodes: [],
-                needsFetch: true,
-            });
-        }
-    } catch {
-        // Skip malformed v2rayN JSON.
+async function scanV2rayNConfig(dir: string, out: DiscoveredClientProfile[]): Promise<void> {
+    if (!(await lstat(dir).catch(() => null))?.isDirectory()) return;
+    const groups = await readV2rayDatabase(path.join(dir, 'guiNDB.db'));
+    const raw = await readRegularFileBounded(path.join(dir, 'guiNConfig.json'));
+    if (raw) {
+        try {
+            const json = JSON.parse(raw);
+            const subs = json.subItem ?? json.SubItem;
+            const profiles = json.vmess ?? json.Vmess ?? json.profileItem ?? json.ProfileItem;
+            groups.push(...v2rayProfiles(Array.isArray(subs) ? subs : [], Array.isArray(profiles) ? profiles : []));
+        } catch { /* Older JSON may be missing or malformed alongside a valid database. */ }
+    }
+    for (const group of groups) {
+        if (out.length >= MAX_PROFILES) break;
+        const url = /^https?:\/\/[^\s]+$/i.test(group.url ?? '') ? group.url : '';
+        const inline = group.links.join('\n');
+        const nodes = inline ? parseSubscriptionPayload(inline).nodes : [];
+        if (!url && !nodes.length) continue;
+        out.push({
+            id: candidateId('v2rayN', url || inline),
+            client: 'v2rayN',
+            name: (group.name || deriveUrlName(url, 'v2rayN')).slice(0, 120),
+            sourceType: url ? 'url' : 'inline',
+            rawSource: url || inline,
+            maskedSource: url ? maskSubscriptionSource(url, 'url') : 'v2rayN',
+            nodes, needsFetch: !nodes.length,
+        });
     }
 }
 
@@ -579,7 +584,7 @@ async function scanHiddifyDir(baseDir: string, out: DiscoveredClientProfile[]): 
             ...nodes.map((n) => `  - ${JSON.stringify({ ...n.mihomo, name: n.name })}`),
         ].join('\n');
         out.push({
-            id: candidateId('Hiddify', `${filename}:${nodes.map((n) => n.id).join(',')}`),
+            id: candidateId('Hiddify', `${filename}:${inlineKey(nodes)}`),
             client: 'Hiddify',
             name: `Hiddify (${nodes.length})`,
             sourceType: 'inline',
@@ -599,7 +604,7 @@ async function scanStandaloneYaml(clientName: string, yamlFile: string, out: Dis
     const parsed = parseSubscriptionPayload(raw);
     if (parsed.nodes.length === 0) return;
     out.push({
-        id: candidateId(clientName, `${yamlFile}:${parsed.nodes.map((n) => n.id).join(',')}`),
+        id: candidateId(clientName, `${yamlFile}:${inlineKey(parsed.nodes)}`),
         client: clientName,
         name: `${clientName} (${parsed.nodes.length})`,
         sourceType: 'inline',
@@ -652,7 +657,23 @@ export async function discoverExternalClientSubscriptions(
 ): Promise<DiscoveredClientProfile[]> {
     const { home, dataRoots, configRoots } = clientConfigRoots(opts);
     const discovered: DiscoveredClientProfile[] = [];
-    const uniqueRoots = [...new Set([...dataRoots, ...configRoots])];
+    const uniqueRoots = opts.clientFolder ? [] : [...new Set([...dataRoots, ...configRoots])];
+    if (opts.clientFolder) {
+        const dir = opts.clientFolder;
+        if (!(await lstat(dir).catch(() => null))?.isDirectory()) return [];
+        await scanV2rayNConfig(dir, discovered);
+        await scanV2rayNConfig(path.join(dir, 'guiConfigs'), discovered);
+        await scanClashIndexClient('Clash', path.join(dir, 'profiles.yaml'), path.join(dir, 'profiles'), discovered);
+        await scanClashIndexClient('Clash', path.join(dir, 'profiles', 'list.yml'), path.join(dir, 'profiles'), discovered);
+        await scanClashIndexClient('Mihomo Party', path.join(dir, 'profiles', 'profile.yaml'), path.join(dir, 'profiles'), discovered);
+        await scanFlClash(dir, discovered);
+        await scanNekorayGroups('Nekoray', path.join(dir, 'config', 'groups'), discovered);
+        await scanNekorayGroups('Nekoray', path.join(dir, 'groups'), discovered);
+        await scanClashIndexClient('Clash for Windows', path.join(dir, 'list.yml'), dir, discovered);
+        await scanClashIndexClient('Mihomo Party', path.join(dir, 'profile.yaml'), dir, discovered);
+        await scanHiddifyDir(dir, discovered);
+        await scanStandaloneYaml('Mihomo', path.join(dir, 'config.yaml'), discovered);
+    }
 
     for (const root of uniqueRoots) {
         // 1. Clash Verge / Clash Verge Rev
@@ -668,19 +689,26 @@ export async function discoverExternalClientSubscriptions(
         }
 
         // 3. Clash Nyanpasu
-        const nyanDir = path.join(root, 'clash-nyanpasu');
-        await scanClashIndexClient('Clash Nyanpasu', path.join(nyanDir, 'profiles.yaml'), path.join(nyanDir, 'profiles'), discovered);
+        for (const folder of ['clash-nyanpasu', 'io.github.clash-nyanpasu.clash-nyanpasu']) {
+            const dir = path.join(root, folder);
+            await scanClashIndexClient('Clash Nyanpasu', path.join(dir, 'profiles.yaml'), path.join(dir, 'profiles'), discovered);
+        }
 
         // 4. FlClash
-        await scanFlClash(path.join(root, 'com.follow.clash'), discovered);
+        for (const folder of ['com.follow.clash', 'FlClash', 'com.follow.clash/FlClash']) {
+            await scanFlClash(path.join(root, folder), discovered);
+        }
 
         // 5. Nekoray / Nekobox / Throne
         for (const [label, folder] of [['Nekoray', 'nekoray'], ['Nekobox', 'nekobox'], ['Throne', 'throne']] as const) {
             await scanNekorayGroups(label, path.join(root, folder, 'config', 'groups'), discovered);
+            await scanNekorayGroups(label, path.join(root, folder, 'groups'), discovered);
         }
 
         // 6. v2rayN
-        await scanV2rayNConfig(path.join(root, 'v2rayN', 'guiConfigs', 'guiNConfig.json'), discovered);
+        for (const folder of ['v2rayN', 'v2rayn', 'Programs/v2rayN']) {
+            await scanV2rayNConfig(path.join(root, folder, 'guiConfigs'), discovered);
+        }
 
         // 7. Hiddify Desktop
         for (const folder of ['app.hiddify.com', 'hiddify', 'Hiddify']) {
@@ -688,20 +716,22 @@ export async function discoverExternalClientSubscriptions(
         }
     }
 
-    // 8. Clash for Windows (`~/.config/clash/profiles/list.yml`)
-    const cfwProfiles = path.join(home, '.config', 'clash', 'profiles');
-    await scanClashIndexClient('Clash for Windows', path.join(cfwProfiles, 'list.yml'), cfwProfiles, discovered);
-
-    // 9. Standalone Mihomo / Clash CLI configs
-    await scanStandaloneYaml('Mihomo CLI', path.join(home, '.config', 'mihomo', 'config.yaml'), discovered);
-    await scanStandaloneYaml('Clash CLI', path.join(home, '.config', 'clash', 'config.yaml'), discovered);
+    if (!opts.clientFolder) {
+        await scanV2rayNConfig(path.join(home, 'v2rayN', 'guiConfigs'), discovered);
+        for (const root of new Set([...configRoots, path.join(home, '.config')])) {
+            const cfwProfiles = path.join(root, 'clash', 'profiles');
+            await scanClashIndexClient('Clash for Windows', path.join(cfwProfiles, 'list.yml'), cfwProfiles, discovered);
+            await scanStandaloneYaml('Mihomo CLI', path.join(root, 'mihomo', 'config.yaml'), discovered);
+            await scanStandaloneYaml('Clash CLI', path.join(root, 'clash', 'config.yaml'), discovered);
+        }
+    }
 
     // Deduplicate across duplicate config roots (prefer entries with pre-parsed nodes)
     const deduped = new Map<string, DiscoveredClientProfile>();
     for (const item of discovered) {
         const key = item.sourceType === 'url'
             ? `url:${item.rawSource}`
-            : `nodes:${item.nodes.map((n) => n.id).sort().join(',')}`;
+            : `nodes:${inlineKey(item.nodes)}`;
         const existing = deduped.get(key);
         if (!existing || item.nodes.length > existing.nodes.length) {
             deduped.set(key, item);

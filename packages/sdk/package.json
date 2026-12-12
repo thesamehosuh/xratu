@@ -19,6 +19,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --noEmit",
-    "build": "tsc -p ."
+    "build": "tsc -p .",
+    "test": "npm run build && node --test test/*.test.cjs"
   }
 }

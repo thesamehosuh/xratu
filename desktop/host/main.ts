@@ -54,7 +54,7 @@ import {
     oauthCancelSignInCmd, oauthGetStateCmd, oauthSignOutCmd, oauthStartSignInCmd, oauthSubmitManualCodeCmd,
 } from '../shared/oauth-contracts';
 import {
-    createApiTokenCmd, getExternalApiStateCmd, revokeApiTokenCmd, saveExternalApiConfigCmd,
+    createApiTokenCmd, externalApiConfigSchema, getExternalApiStateCmd, revokeApiTokenCmd, saveExternalApiConfigCmd,
 } from '../shared/api-contracts';
 import {
     cancelAppUpdateCmd, checkAppUpdatesCmd, downloadAppUpdateCmd, getAppUpdateStateCmd,
@@ -82,10 +82,14 @@ import { defaultLocale, strings } from '../shared/strings';
 import { DesktopBrowserSessions } from './browser-host';
 import { ProjectService } from './service-client';
 import { isLinuxTilingDesktop, needsLinuxKeyringSwitch } from './linux-keyring';
+import { NotificationPolicy } from './notification-policy';
+import { cliInstallPaths, refreshCliInstallation } from './cli-install';
 
 const entryUrl = 'xratu://app/';
 const appId = 'com.xratu.desktop';
 const appName = 'Xratu';
+const apiOnly = app.commandLine.hasSwitch('api-only');
+const notificationPolicy = new NotificationPolicy(apiOnly);
 app.setName(appName);
 app.setAppUserModelId(appId);
 app.enableSandbox();
@@ -167,6 +171,7 @@ function syncKeepAwake() {
 }
 
 function notifyThread(notice: Omit<Extract<ServiceEvent, { type: 'threadNotice' }>, 'type' | 'seq' | 'activate'>) {
+    if (!notificationPolicy.allows(notice.projectId, notice.sessionId)) return;
     if (!resilience.desktopNotifications || quitting) return;
     if (window?.isFocused() && visibleThreadKeys.has(`${notice.projectId}:${notice.sessionId}`)) return;
     const sendNotice = (activate?: true) => {
@@ -268,6 +273,7 @@ function handleObservedServiceEvent(event: ServiceEvent) {
         return;
     }
     if (event.type === 'threadUpdated') {
+        notificationPolicy.observe(event.projectId, event.sessionId, event.thread.externalOrigin);
         const key = `${event.projectId}:${event.sessionId}`;
         const wasRunning = activeThreadRuns.has(key);
         if (event.thread.run) {
@@ -286,6 +292,7 @@ function handleObservedServiceEvent(event: ServiceEvent) {
         }
         syncKeepAwake();
     } else if (event.type === 'childSessionsChanged') {
+        if (event.externalOrigin !== undefined) notificationPolicy.observe(event.projectId, event.sessionId, event.externalOrigin);
         const key = `${event.projectId}:${event.sessionId}`;
         const live = event.sessions.some((s) => ['queued', 'running', 'waiting_for_workspace', 'stopping', 'waiting_for_approval', 'waiting_for_answer'].includes(s.state));
         if (live) activeSubsessionThreads.add(key);
@@ -309,6 +316,7 @@ function handleObservedServiceEvent(event: ServiceEvent) {
     } else if (event.type === 'attentionChanged') {
         const pending = new Set<string>();
         for (const item of event.items) {
+            if (item.externalOrigin) notificationPolicy.observe(item.projectId, item.sessionId, true);
             const approvalId = item.approvalId ?? item.editId;
             pending.add(approvalId);
             if (!pendingApprovalIds.has(approvalId)) {
@@ -716,7 +724,6 @@ function installIpc() {
         [channels.proxySetDownloadRoute, proxySetDownloadRouteCmd],
         [channels.proxyApplyPendingReload, proxyApplyPendingReloadCmd],
         [channels.proxyRestartCore, proxyRestartCoreCmd],
-        [channels.proxyScanExternalClients, proxyScanExternalClientsCmd],
         [channels.proxyCommitExternalImport, proxyCommitExternalImportCmd],
         [channels.readThread, readThread], [channels.setComposerModel, setComposerModel],
         [channels.startTurn, startTurn], [channels.stopTurn, stopTurn],
@@ -955,6 +962,30 @@ function installIpc() {
         } finally {
             appUpdateInstallInFlight = null;
             releaseInstallGuard?.();
+        }
+    });
+
+    ipcMain.handle(channels.proxyScanExternalClients, async (event, ...args: unknown[]): Promise<BridgeReply> => {
+        const owner = window;
+        const generation = documentGeneration;
+        const choice = z.tuple([z.boolean()]).safeParse(args);
+        if (!owner || !canInvoke(event) || !choice.success) return invalid;
+        if (!choice.data[0]) return service.request({ type: 'proxyScanExternalClients' });
+        if (folderDialogOpen) return { status: 'cancelled' };
+        folderDialogOpen = true;
+        try {
+            const chosen = await dialog.showOpenDialog(owner, {
+                title: strings[language].proxyImportClientFolder, properties: ['openDirectory'],
+            });
+            if (chosen.canceled || !chosen.filePaths[0] || generation !== documentGeneration || !canInvoke(event)) {
+                return { status: 'cancelled' };
+            }
+            const request = proxyScanExternalClientsCmd.safeParse({ type: 'proxyScanExternalClients', clientFolder: chosen.filePaths[0] });
+            if (!request.success) return invalid;
+            const reply = await service.request(request.data);
+            return generation === documentGeneration && canInvoke(event) ? reply : { status: 'cancelled' };
+        } finally {
+            folderDialogOpen = false;
         }
     });
 
@@ -1335,7 +1366,8 @@ function createWindow() {
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_event, argv) => {
+        if (app.isReady() && service && !window && !quitting && !argv.includes('--api-only')) createWindow();
         if (window?.isMinimized()) window.restore();
         window?.focus();
     });
@@ -1343,8 +1375,12 @@ if (!app.requestSingleInstanceLock()) {
         if (app.isReady() && service && !window && !quitting) createWindow();
     });
     app.on('window-all-closed', () => {
-        if (process.platform !== 'darwin') app.quit();
+        if (!apiOnly && process.platform !== 'darwin') app.quit();
     });
+    if (apiOnly) {
+        process.on('SIGINT', () => app.quit());
+        process.on('SIGTERM', () => app.quit());
+    }
     app.on('before-quit', (event) => {
         if (!service || stopped) return;
         event.preventDefault();
@@ -1383,6 +1419,21 @@ if (!app.requestSingleInstanceLock()) {
         }
     });
     void app.whenReady().then(() => {
+        if (app.isPackaged) {
+            try {
+                const override = process.env.XRATU_CLI_INSTALL_ROOT;
+                const paths = override && path.isAbsolute(override)
+                    ? { root: override, bin: path.join(override, 'bin', process.platform === 'win32' ? 'xratu.cmd' : 'xratu') }
+                    : cliInstallPaths(app.getPath('home'));
+                const result = refreshCliInstallation({
+                    ...paths, source: __dirname, version: app.getVersion(),
+                    runtime: { command: process.env.APPIMAGE || app.getPath('exe'), args: [], cwd: app.getPath('home') },
+                });
+                for (const warning of result.warnings) console.warn('[cli-update]', warning);
+            } catch (error) {
+                console.error('[cli-update] Could not refresh CLI:', error instanceof Error ? error.message : String(error));
+            }
+        }
         if (process.platform === 'darwin') {
             const home = app.getPath('home');
             const extra = [
@@ -1426,6 +1477,8 @@ if (!app.requestSingleInstanceLock()) {
                 }
             },
             (req) => browserHost.execute(req.command, req.offline || offlineMode, true),
+            apiOnly,
+            apiOnly ? externalApiConfigSchema.partial().parse(JSON.parse(app.commandLine.getSwitchValue('api-config') || '{}')) : undefined,
         );
         session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
         session.defaultSession.setPermissionCheckHandler(() => false);
@@ -1433,6 +1486,10 @@ if (!app.requestSingleInstanceLock()) {
         installMenu(defaultLocale);
         installProtocol();
         installIpc();
-        createWindow();
+        if (apiOnly) {
+            void service.request({ type: 'getExternalApiState' }).then(reply => {
+                if (reply.status !== 'externalApiState' || !reply.state.running) app.quit();
+            });
+        } else createWindow();
     });
 }
