@@ -25,10 +25,10 @@ import {
 } from './workbench-contracts';
 import {
     ecosystemCommands, ecosystemReplies,
-    type CreateSkillInput, type DesktopHookEntry, type McpServerPayload, type SetProjectTrustInput, type TestHookInput,
+    type BrowseSkills, type CreateSkillInput, type DesktopHookEntry, type McpServerPayload, type SetProjectTrustInput, type TestHookInput,
 } from './ecosystem-contracts';
 import {
-    engineConfig, orchestrationCommands, orchestrationReplies,
+    cliEngineId, engineConfig, orchestrationCommands, orchestrationReplies,
     type AntigravityAuthStartInput, type CliEngineId, type CloneGitProjectInput, type CreateAgentProfileInput,
     type CreateChildSessionInput, type DesktopEngineId, type EngineConfig, type ForkThreadInput,
     type InitGitProjectInput, type OrganizeThreadInput,
@@ -45,7 +45,7 @@ import {
 } from './api-contracts';
 import { updaterCommands, updaterReplies } from './updater-contracts';
 import {
-    readThread, setComposerModel, startTurn, stopTurn, decideEdit, restoreEdit,
+    turnMode, readThread, setComposerModel, startTurn, stopTurn, decideEdit, restoreEdit,
     decideApproval, revokeSessionGrant, steerTurn, updateQueuedTurn, backgroundTerminal, compactThread, rewindThread,
     answerQuestion, answerSecretRequest, dismissPromptSuggestion, manageThreadGoal, startCliReview, updateLiveSessionOptions, updateLimitRecovery,
     killBackgroundJob, listBackgroundJobs, backgroundJobView,
@@ -106,7 +106,38 @@ export const listAttention = z.strictObject({
     type: z.literal('listAttention'),
 });
 
-export const project = z.strictObject({
+const projectTone = z.enum(['violet', 'teal', 'sky', 'rose', 'amber', 'indigo']);
+const projectIcon = z.union([
+    z.strictObject({
+        symbol: z.enum(['code', 'terminal', 'globe', 'database', 'layers', 'bot', 'rocket', 'book']),
+        tone: projectTone,
+    }),
+    z.strictObject({ image: z.string().max(100_000).regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/) }),
+    z.strictObject({
+        text: z.string().trim().min(1).max(16).regex(/^[^\p{Cc}]+$/u),
+        tone: projectTone,
+    }),
+]);
+const projectOptions = z.strictObject({
+    icon: projectIcon.optional(),
+    pinned: z.boolean().optional(),
+    archived: z.boolean().optional(),
+    group: z.string().trim().max(80).regex(/^[^\p{Cc}]*$/u).optional(),
+    defaultCli: z.strictObject({ engineId: cliEngineId, model: modelName }).optional(),
+    defaultMode: turnMode.optional(),
+    defaultWorkspace: z.enum(['local', 'worktree']).optional(),
+});
+export const updateProject = z.strictObject({
+    type: z.literal('updateProject'),
+    projectId,
+    patch: projectOptions.extend({
+        name: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}]+$/u).optional(),
+        icon: projectIcon.nullable().optional(),
+    }).refine(value => Object.keys(value).length > 0),
+});
+export type ProjectPatch = z.infer<typeof updateProject>['patch'];
+
+export const project = projectOptions.extend({
     id: projectId,
     name: z.string().min(1).max(32_768),
     path: folderPath,
@@ -114,7 +145,7 @@ export const project = z.strictObject({
     connection: modelConnection.optional(),
     modelOverride: projectModelOverride.optional(),
     sessionId: z.uuid().optional(),
-    scripts: z.array(projectScript).max(32).optional(),
+    scripts: z.array(projectScript).optional(),
     approvalRules: z.array(projectApprovalRule).max(64).optional(),
     trustProjectHooks: z.boolean().optional(),
     trustProjectMcp: z.boolean().optional(),
@@ -143,7 +174,7 @@ export const preferences = z.strictObject({
     activeConnectionId: connectionId.optional(),
     network: networkConfig.optional(),
     modelPrefs: modelPreferences.optional(),
-    disabledSkills: z.array(z.string().max(128)).max(128).optional(),
+    disabledSkills: z.array(z.string().max(128)).optional(),
     engineConfig: engineConfig.optional(),
     resilience: resilienceConfig.optional(),
     desktopPrefs: desktopPrefsSchema.optional(),
@@ -164,12 +195,13 @@ export const snapshot = z.strictObject({
     activeConnectionId: connectionId.nullable().optional(),
     network: networkConfig.optional(),
     modelPrefs: modelPreferences.optional(),
-    disabledSkills: z.array(z.string().max(128)).max(128).optional(),
+    disabledSkills: z.array(z.string().max(128)).optional(),
     engineConfig: engineConfig.optional(),
     resilience: resilienceConfig.optional(),
     desktopPrefs: desktopPrefsSchema.optional(),
     externalApi: externalApiConfigSchema.optional(),
     projects: z.array(project).max(maxRecentProjects),
+    otherProjects: z.array(project).optional(),
     selectedFolderAvailable: z.boolean(),
 }).refine(({ projects, selectedFolderAvailable }) => !selectedFolderAvailable || projects.length > 0);
 export type Snapshot = z.infer<typeof snapshot>;
@@ -256,7 +288,7 @@ export const command = z.discriminatedUnion('type', [
     z.strictObject({ type: z.literal('open'), path: folderPath }),
     z.strictObject({ type: z.literal('openScratch') }),
     z.strictObject({ type: z.literal('select'), id: projectId }),
-    removeProject,
+    removeProject, updateProject,
     z.strictObject({ type: z.literal('setLocale'), locale }),
     z.strictObject({ type: z.literal('setAppearance'), appearance: appearancePrefs }),
     z.strictObject({ type: z.literal('setUiZoom'), percent: uiZoomPercent }),
@@ -315,6 +347,7 @@ export const channels = {
     open: 'workspace:open-folder',
     openScratch: 'workspace:open-scratch',
     select: 'workspace:select-project',
+    updateProject: 'workspace:update-project',
     removeProject: 'workspace:remove-project',
     setLocale: 'workspace:set-locale',
     setAppearance: 'workspace:set-appearance',
@@ -409,6 +442,9 @@ export const channels = {
     restartMcpServer: 'workspace:restart-mcp-server',
     loadMcpMarketplace: 'workspace:load-mcp-marketplace',
     detectMcpInstall: 'workspace:detect-mcp-install',
+    browseSkills: 'workspace:browse-skills',
+    previewSkill: 'workspace:preview-skill',
+    installSkill: 'workspace:install-skill',
     listSkills: 'workspace:list-skills',
     toggleSkill: 'workspace:toggle-skill',
     createSkill: 'workspace:create-skill',
@@ -508,6 +544,7 @@ export interface WorkspaceBridge {
     openFolder(): Promise<BridgeReply>;
     openScratch(): Promise<BridgeReply>;
     selectProject(id: string): Promise<BridgeReply>;
+    updateProject(projectId: string, patch: ProjectPatch): Promise<BridgeReply>;
     removeProject(id: string): Promise<BridgeReply>;
     setLocale(language: Locale): Promise<BridgeReply>;
     setAppearance(appearance: DesktopAppearance): Promise<BridgeReply>;
@@ -580,7 +617,7 @@ export interface WorkspaceBridge {
     updateLimitRecovery(input: UpdateLimitRecoveryInput): Promise<BridgeReply>;
     exportMarkdown(defaultFilename: string, content: string): Promise<BridgeReply>;
     saveProjectScripts(projectId: string, scripts: ProjectScript[]): Promise<BridgeReply>;
-    detectProjectScripts(projectId: string, sessionId?: string): Promise<BridgeReply>;
+    detectProjectScripts(projectId: string, sessionId?: string, source?: 'package' | 't3'): Promise<BridgeReply>;
     saveProjectApprovalRules(projectId: string, rules: ProjectApprovalRule[]): Promise<BridgeReply>;
     gitStatus(projectId: string, sessionId?: string): Promise<BridgeReply>;
     gitBranches(projectId: string, sessionId?: string): Promise<BridgeReply>;
@@ -602,6 +639,9 @@ export interface WorkspaceBridge {
     restartMcpServer(name: string, projectId?: string): Promise<BridgeReply>;
     loadMcpMarketplace(query?: string, force?: boolean): Promise<BridgeReply>;
     detectMcpInstall(id: string): Promise<BridgeReply>;
+    browseSkills(input: BrowseSkills): Promise<BridgeReply>;
+    previewSkill(source: string, skillId: string, projectId?: string): Promise<BridgeReply>;
+    installSkill(token: string, scope: 'project' | 'global', projectId?: string, replaceRevision?: string): Promise<BridgeReply>;
     listSkills(projectId?: string): Promise<BridgeReply>;
     toggleSkill(id: string, enabled: boolean, projectId?: string): Promise<BridgeReply>;
     createSkill(input: CreateSkillInput): Promise<BridgeReply>;

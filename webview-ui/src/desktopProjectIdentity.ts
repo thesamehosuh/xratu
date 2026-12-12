@@ -16,3 +16,11 @@ export function projectMonogram(projectName: string): string {
     first;
   return Array.from(`${first}${second}`.toUpperCase()).slice(0, 2).join("");
 }
+
+const MONOGRAM_TONES = ['tone-violet', 'tone-teal', 'tone-sky', 'tone-rose', 'tone-amber', 'tone-indigo'] as const;
+
+export function monogramTone(name: string): string {
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) hash = ((hash << 5) - hash + name.charCodeAt(i)) | 0;
+    return MONOGRAM_TONES[Math.abs(hash) % MONOGRAM_TONES.length];
+}

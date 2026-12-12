@@ -28,6 +28,7 @@ import {
     terminalCreateCmd, terminalKillCmd, terminalListCmd, terminalResizeCmd, terminalWriteCmd,
 } from '../shared/workbench-contracts';
 import {
+    browseSkillsCmd, previewSkillCmd, installSkillCmd,
     createSkillCmd, deleteSkillCmd, detectMcpInstallCmd, getInstructionsCmd, listHooksCmd,
     listMcpStateCmd, listSkillsCmd, listSlashCommandsCmd, loadMcpMarketplaceCmd, readSkillCmd, restartMcpServerCmd,
     saveGlobalInstructionsCmd, saveHooksCmd, saveMcpServersCmd, saveSkillCmd, setProjectTrustCmd, testHookCmd,
@@ -62,7 +63,7 @@ import { historyCommit, historyList, historyRead } from '../shared/history-impor
 import { contextBridge, ipcRenderer } from 'electron';
 import {
     bridgeReply, browseFolders, channels, clipboardText, externalUrl, listAttention, listDirectory, locale, visibleThreads,
-  projectId, readFileContent, removeProject, windowState, type WorkspaceBridge, type BridgeReply, type WindowState,
+  projectId, readFileContent, removeProject, updateProject, windowState, type WorkspaceBridge, type BridgeReply, type WindowState,
 } from '../shared/contracts';
 
 async function invoke(channel: string, ...args: unknown[]): Promise<BridgeReply> {
@@ -111,6 +112,7 @@ const bridge: WorkspaceBridge = {
     openFolder: () => invoke(channels.open),
     openScratch: () => invoke(channels.openScratch),
     selectProject: (id) => invoke(channels.select, projectId.parse(id)),
+    updateProject: (projectId, patch) => invoke(channels.updateProject, updateProject.parse({ type: 'updateProject', projectId, patch })),
     removeProject: (id) => invoke(channels.removeProject, removeProject.parse({ type: 'removeProject', id })),
     setLocale: (language) => invoke(channels.setLocale, locale.parse(language)),
     setAppearance: (appearance) => invoke(channels.setAppearance, appearancePrefs.parse(appearance)),
@@ -249,8 +251,8 @@ const bridge: WorkspaceBridge = {
     exportMarkdown: (defaultFilename, content) => invoke(channels.exportMarkdown, defaultFilename, content),
     saveProjectScripts: (projectId, scripts) => invoke(channels.saveProjectScripts,
         saveProjectScriptsCmd.parse({ type: 'saveProjectScripts', projectId, scripts })),
-    detectProjectScripts: (projectId, sessionId) => invoke(channels.detectProjectScripts,
-        detectProjectScriptsCmd.parse({ type: 'detectProjectScripts', projectId, ...(sessionId && { sessionId }) })),
+    detectProjectScripts: (projectId, sessionId, source) => invoke(channels.detectProjectScripts,
+        detectProjectScriptsCmd.parse({ type: 'detectProjectScripts', projectId, ...(source && { source }), ...(sessionId && { sessionId }) })),
     saveProjectApprovalRules: (projectId, rules) => invoke(channels.saveProjectApprovalRules,
         saveProjectApprovalRulesCmd.parse({ type: 'saveProjectApprovalRules', projectId, rules })),
     gitStatus: (projectId, sessionId) => invoke(channels.gitStatus,
@@ -284,6 +286,11 @@ const bridge: WorkspaceBridge = {
     loadMcpMarketplace: (query, force) => invoke(channels.loadMcpMarketplace,
         loadMcpMarketplaceCmd.parse({ type: 'loadMcpMarketplace', ...(query !== undefined && { query }), ...(force !== undefined && { force }) })),
     detectMcpInstall: (id) => invoke(channels.detectMcpInstall, detectMcpInstallCmd.parse({ type: 'detectMcpInstall', id })),
+    browseSkills: input => invoke(channels.browseSkills, browseSkillsCmd.parse({ ...input, type: 'browseSkills' })),
+    previewSkill: (source, skillId, projectId) => invoke(channels.previewSkill,
+        previewSkillCmd.parse({ type: 'previewSkill', source, skillId, projectId })),
+    installSkill: (token, scope, projectId, replaceRevision) => invoke(channels.installSkill,
+        installSkillCmd.parse({ type: 'installSkill', token, scope, projectId, replaceRevision })),
     listSkills: (projectId) => invoke(channels.listSkills,
         listSkillsCmd.parse({ type: 'listSkills', ...(projectId && { projectId }) })),
     toggleSkill: (id, enabled, projectId) => invoke(channels.toggleSkill,

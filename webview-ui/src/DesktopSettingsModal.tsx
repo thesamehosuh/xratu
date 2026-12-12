@@ -1,5 +1,5 @@
 import {
-    ArrowLeft, ArrowRight, Blocks, Clock, GitBranch, GitCompareArrows,
+    ArrowLeft, ArrowRight, Blocks, Clock, Folders, GitBranch, GitCompareArrows,
     Globe, HardDrive, KeyRound, Keyboard, MessageSquare, Palette, Plug, Search, Shield,
     SlidersHorizontal, Terminal, Trash2, Webhook, Wifi, X,
 } from 'lucide-react';
@@ -31,6 +31,7 @@ import { DesktopMcpSettings } from './DesktopMcpSettings';
 import { DesktopModelsSettings } from './DesktopModelsSettings';
 import { DesktopNetworkSettings } from './DesktopNetworkSettings';
 import { DesktopPermissionsSettings } from './DesktopPermissionsSettings';
+import { DesktopProjectsSettings } from './DesktopProjectsSettings';
 import { DesktopRoutinesSettings } from './DesktopRoutinesSettings';
 import { DesktopWorktreesSettings } from './DesktopWorktreesSettings';
 import { resolveEffectiveConnection } from './desktopConnections';
@@ -47,6 +48,7 @@ export type DesktopSettingsSection =
     | 'engines'
     | 'browser'
     | 'routines'
+    | 'projects'
     | 'worktrees'
     | 'permissions'
     | 'mcp'
@@ -127,6 +129,7 @@ function EmbeddedDataSection({ language, onToast, onOpenUpdates, appUpdateState 
 
 export function DesktopSettingsModal({
     initialSection = 'general',
+    initialProjectId,
     autoScanProxyClients,
     language,
     snapshot,
@@ -154,6 +157,7 @@ export function DesktopSettingsModal({
     onNotify,
 }: {
     initialSection?: DesktopSettingsSection;
+    initialProjectId?: string;
     autoScanProxyClients?: boolean;
     language: Locale;
     snapshot?: Snapshot;
@@ -181,6 +185,10 @@ export function DesktopSettingsModal({
     onNotify?: (message: string, tone?: 'success' | 'error') => void;
 }) {
     const labels = strings[language];
+    const [projectId, setProjectId] = useState(initialProjectId);
+    const managed = snapshot?.projects.find(p => p.id === projectId && !p.scratch)
+        ?? snapshot?.otherProjects?.find(p => p.id === projectId && !p.scratch);
+    const scoped = managed ?? selectedProject;
     const [section, setSection] = useState<DesktopSettingsSection>(initialSection);
     const [search, setSearch] = useState('');
     const [mobileDetail, setMobileDetail] = useState(initialSection !== 'general');
@@ -280,6 +288,12 @@ export function DesktopSettingsModal({
             group: labels.settingsGroupWorkspace,
             items: [
                 {
+                    id: 'projects' as const,
+                    label: labels.projects,
+                    icon: Folders,
+                    keywords: 'projects folders checkout name pin archive icon scripts actions گروه پروژه پوشه نام آیکن بایگانی',
+                },
+                {
                     id: 'worktrees' as const,
                     label: labels.settingsWorktrees,
                     icon: GitBranch,
@@ -307,7 +321,7 @@ export function DesktopSettingsModal({
                     id: 'ecosystem' as const,
                     label: labels.settingsEcosystem,
                     icon: Blocks,
-                    keywords: 'skills rules instructions global hooks agents.md claude.md pretooluse posttooluse stop notification مهارت قوانین دستورالعمل سراسری هوک',
+                    keywords: 'skills.sh marketplace فروشگاه skills rules instructions global hooks agents.md claude.md pretooluse posttooluse stop notification مهارت قوانین دستورالعمل سراسری هوک',
                 },
                 {
                     id: 'network' as const,
@@ -476,6 +490,7 @@ export function DesktopSettingsModal({
                                             className={`sidebar-item desktop-settings-item${isActive ? ' active' : ''}`}
                                             aria-current={isActive ? 'page' : undefined}
                                             onClick={() => {
+                                                if (id === 'projects') setProjectId(undefined);
                                                 setSection(id);
                                                 setMobileDetail(true);
                                             }}
@@ -501,7 +516,19 @@ export function DesktopSettingsModal({
                     >
                         <BackIcon size={15} />
                     </button>
-                    <h2 className="desktop-settings-title">{activeItemLabel}</h2>
+                    {activeSection === 'projects' && managed ? (
+                        <div className="desktop-project-crumb">
+                            <button onClick={() => setProjectId(undefined)}>{labels.projects}</button>
+                            <span aria-hidden="true">/</span>
+                            <h2 className="desktop-settings-title"><bdi dir="auto">{managed.name}</bdi></h2>
+                        </div>
+                    ) : <h2 className="desktop-settings-title">{activeItemLabel}</h2>}
+                    {managed && ['permissions', 'worktrees', 'mcp'].includes(activeSection) && (
+                        <button className="settings-ghost-action desktop-settings-scope" title={managed.path}
+                            onClick={() => { setSection('projects'); setSearch(''); }}>
+                            <Folders size={13} /><bdi dir="auto">{managed.name}</bdi>
+                        </button>
+                    )}
                     <button type="button" className="ghost-btn small desktop-settings-close" aria-label={labels.close} title={labels.close} onClick={onClose}>
                         <X size={16} />
                     </button>
@@ -727,12 +754,19 @@ export function DesktopSettingsModal({
                         />
                     )}
 
+                    {activeSection === 'projects' && snapshot && (
+                        <DesktopProjectsSettings language={language} snapshot={snapshot} project={managed} currentId={selectedProject?.id}
+                            onPick={setProjectId} onSnapshotChange={onSnapshotChange} onSaved={notifySaved}
+                            onClose={onClose} onOpenProject={onOpenProject}
+                            onWorktrees={() => { setSearch(''); setSection('worktrees'); }} />
+                    )}
+
                     {activeSection === 'worktrees' && (
                         <DesktopWorktreesSettings
                             onOpenProject={onOpenProject}
-                            onOpenWorkspace={onOpenWorkspace}
+                            onOpenWorkspace={scoped?.id === selectedProject?.id ? onOpenWorkspace : undefined}
                             language={language}
-                            project={selectedProject}
+                            key={scoped?.id} project={scoped}
                             snapshot={snapshot}
                             desktopPrefs={desktopPrefs}
                             onSnapshotChange={onSnapshotChange}
@@ -757,7 +791,7 @@ export function DesktopSettingsModal({
                         <DesktopPermissionsSettings
                             onOpenProject={onOpenProject}
                             language={language}
-                            project={selectedProject}
+                            key={scoped?.id} project={scoped}
                             onSnapshotChange={onSnapshotChange}
                         />
                     )}
@@ -765,7 +799,7 @@ export function DesktopSettingsModal({
                     {activeSection === 'mcp' && (
                         <DesktopMcpSettings
                             language={language}
-                            project={selectedProject}
+                            key={scoped?.id} project={scoped}
                             onSnapshotChange={onSnapshotChange}
                             onSavedToast={notifySaved}
                         />
@@ -781,8 +815,8 @@ export function DesktopSettingsModal({
                     {activeSection === 'ecosystem' && (
                         <DesktopEcosystemSettings
                             language={language}
-                            project={selectedProject}
-                            projects={snapshot?.projects ?? []}
+                            key={scoped?.id} project={scoped}
+                            projects={managed && !snapshot?.projects.some(p => p.id === managed.id) ? [managed, ...snapshot?.projects ?? []] : snapshot?.projects ?? []}
                             onSnapshotChange={onSnapshotChange}
                             onOpenWorkspaceFile={onOpenWorkspaceFile}
                             onSavedToast={notifySaved}

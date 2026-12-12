@@ -21,6 +21,8 @@ const defaultRequestTimeout = 25_000;
 const longRequestTimeout = 150_000;
 const longRunningCommandTypes = new Set<Command['type']>([
     'cloneGitProject',
+    'previewSkill', 'installSkill',
+    'newThread',
     'createWorktree',
     'removeWorktree',
     'proxyTestNodes',

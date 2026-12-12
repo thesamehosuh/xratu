@@ -9,6 +9,7 @@ import {
     commitGitChanges,
     createGitWorktree,
     detectProjectScripts,
+    detectT3Scripts,
     getGitBranches,
     getGitFileDiff,
     getGitStatus,
@@ -233,4 +234,22 @@ test('TerminalManager spawns interactive shell, streams output, accepts input an
         await manager.shutdown();
         await rm(root, { recursive: true, force: true });
     }
+});
+
+test('project action discovery never imports automatic execution or shell syntax from package keys', async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xratu-script-review-'));
+    t.after(() => rm(root, { force: true, recursive: true }));
+    await writeFile(path.join(root, 't3.json'), JSON.stringify({
+        scripts: [{ name: 'Setup', command: 'npm ci', icon: 'configure', runOnWorktreeCreate: true }],
+    }));
+    assert.deepEqual(await detectT3Scripts(root), [{ id: 't3-0', name: 'Setup', command: 'npm ci', icon: 'configure' }]);
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ scripts: { 'dev:local': 'dev', 'build && other': 'test' } }));
+    assert.deepEqual((await detectProjectScripts(root)).map(s => s.command), ['npm run dev:local']);
+    const scripts = Array.from({ length: 50 }, (_, index) => ({ name: 'task-' + index, command: 'echo ' + index }));
+    await writeFile(path.join(root, 't3.json'), JSON.stringify({ scripts }));
+    assert.equal((await detectT3Scripts(root)).length, scripts.length);
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ scripts: Object.fromEntries(scripts.map(s => [s.name, s.command])) }));
+    assert.equal((await detectProjectScripts(root)).length, scripts.length);
+    await writeFile(path.join(root, 't3.json'), '{"scripts":[{}]}');
+    await assert.rejects(detectT3Scripts(root));
 });

@@ -18,6 +18,7 @@ import { killTree } from '../../packages/engine/src/tooling/processTree';
 import { terminalSpawn } from '../../packages/engine/src/tooling/shellPlatform';
 import { buildProxyEnvForSubprocess } from './network-policy';
 import { isPrivateWorkspacePath } from './project-edit';
+import { projectScript } from '../shared/workbench-contracts';
 import type {
     GitChangedFileDto,
     GitStatusSummaryDto,
@@ -487,11 +488,25 @@ export async function removeGitWorktree(
     return { ok: true, worktrees: after };
 }
 
+export async function detectT3Scripts(cwd: string): Promise<ProjectScript[]> {
+    const file = path.join(cwd, 't3.json');
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > 1_000_000) throw new Error('Invalid t3.json');
+    const { scripts } = JSON.parse(await readFile(file, 'utf8'));
+    if (!Array.isArray(scripts) || scripts.length > 50) throw new Error('Invalid scripts');
+    return scripts.map(({ name, command, icon }, index) => projectScript.parse({
+        id: 't3-' + index, name, command, icon: icon ?? 'play',
+        // Repository configuration cannot opt into automatic execution.
+    }));
+}
+
 /** Auto-detect runnable npm/pnpm/yarn/bun scripts from package.json. */
 export async function detectProjectScripts(cwd: string): Promise<ProjectScript[]> {
     const pkgPath = path.join(cwd, 'package.json');
     let raw: string;
     try {
+        const info = await lstat(pkgPath);
+        if (!info.isFile() || info.size > 2_000_000) return [];
         raw = await readFile(pkgPath, 'utf8');
     } catch {
         return [];
@@ -525,7 +540,7 @@ export async function detectProjectScripts(cwd: string): Promise<ProjectScript[]
 
     const priority = ['dev', 'start', 'test', 'lint', 'typecheck', 'build'];
     const entries = Object.entries(parsed.scripts)
-        .filter(([k, v]) => k && typeof v === 'string' && v.trim().length > 0)
+        .filter(([k, v]) => /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,63}$/.test(k) && typeof v === 'string' && v.trim().length > 0)
         .sort(([a], [b]) => {
             const pa = priority.indexOf(a);
             const pb = priority.indexOf(b);
@@ -533,11 +548,10 @@ export async function detectProjectScripts(cwd: string): Promise<ProjectScript[]
             if (pa >= 0) return -1;
             if (pb >= 0) return 1;
             return a.localeCompare(b);
-        })
-        .slice(0, 12);
+        });
 
     return entries.map(([name]) => ({
-        id: `pkg-${sanitizeWorktreeSlug(name, 'script')}`,
+        id: `pkg-${name}`,
         name,
         command: `${runner} ${name}`,
         icon: iconFor(name),

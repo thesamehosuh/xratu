@@ -13,7 +13,7 @@ import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
 import { strings } from '../../desktop/shared/strings';
 import { useContextMenu, type ContextMenuEntry } from './DesktopContextMenu';
 import type { DesktopSettingsSection } from './DesktopSettingsModal';
-import { projectMonogram } from './desktopProjectIdentity';
+import { ProjectBadge } from './components/ProjectBadge';
 import { compareSettledThreads, reorderSidebarThreads, type SidebarDropTarget } from './desktopSidebarOrder';
 import { formatDuration, formatFullTimestamp } from './datetime';
 import { getLocale, t } from './i18n';
@@ -55,14 +55,6 @@ const statusLabel = {
     interrupted: 'sidebarInterrupted',
 } as const;
 
-const MONOGRAM_TONES = ['tone-violet', 'tone-teal', 'tone-sky', 'tone-rose', 'tone-amber', 'tone-indigo'] as const;
-
-function monogramTone(name: string): string {
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) hash = ((hash << 5) - hash + name.charCodeAt(i)) | 0;
-    return MONOGRAM_TONES[Math.abs(hash) % MONOGRAM_TONES.length];
-}
-
 function formatCompactAge(updatedAt: number, language: Locale): string {
     if (!updatedAt) return '';
     const diffSec = Math.max(0, Math.floor((Date.now() - updatedAt) / 1000));
@@ -93,31 +85,6 @@ function WorkingStatus({ language, startedAt }: { language: Locale; startedAt?: 
                 <bdi className="xratu-thread-elapsed">
                     {formatDuration(Math.floor((now - startedAt) / 1_000), language === 'fa' ? 'short' : 'narrow')}
                 </bdi>
-            )}
-        </span>
-    );
-}
-
-function ProjectBadge({ project, iconSize = 10 }: { project: ProjectedProject; iconSize?: number }) {
-    const [failedUrl, setFailedUrl] = useState<string | null>(null);
-    const showLogo = !project.scratch && Boolean(project.logoUrl) && failedUrl !== project.logoUrl;
-    return (
-        <span
-            className={`xratu-monogram-badge ${project.scratch ? 'is-scratch' : showLogo ? 'has-logo' : monogramTone(project.name)}`}
-            aria-hidden="true"
-        >
-            {project.scratch ? (
-                <MessageSquare size={iconSize} />
-            ) : showLogo ? (
-                <img
-                    src={project.logoUrl}
-                    alt=""
-                    className="xratu-project-logo-img"
-                    draggable={false}
-                    onError={() => setFailedUrl(project.logoUrl ?? null)}
-                />
-            ) : (
-                projectMonogram(project.name)
             )}
         </span>
     );
@@ -190,6 +157,7 @@ interface DesktopSidebarProps {
     onOpenScratch?: () => void;
     onOpenAddProject?: () => void;
     onSelectProject: (projectId: string) => void;
+    onProjectSettings?: (projectId: string) => void;
     onRemoveProject: (projectId: string) => void;
     onSelectThread: (projectId: string, sessionId: string) => void;
     onNewThread: (projectId: string) => void;
@@ -220,7 +188,7 @@ interface DesktopSidebarProps {
 export function DesktopSidebar({
     open, wide, projects, selectedProject, selectedFolderAvailable, activeGitBranch, gitBranchByProject = {},
     language, working, error, threadChangeSeq,
-    onClose, onOpenFolder, onOpenScratch, onOpenAddProject, onSelectProject, onRemoveProject,
+    onClose, onOpenFolder, onOpenScratch, onOpenAddProject, onSelectProject, onProjectSettings, onRemoveProject,
     onSelectThread, onNewThread, onRenameThread, onDeleteThread, onForkThread, onOrganizeThread,
     onOpenSettings, onOpenSettingsSection, onOpenUsage, onOpenPullRequests, onOpenDownloads, onCheckUpdates, appUpdateState, prCount = 0, downloadCount = 0,
     activeDownloads = false, canGoBack = false, canGoForward = false,
@@ -340,6 +308,9 @@ export function DesktopSidebar({
         else ordered.push({ kind: 'scratch' });
         if (currentNonScratch) ordered.push({ kind: 'project', project: currentNonScratch, current: true });
         for (const project of others) ordered.push({ kind: 'project', project, current: false });
+        const rank = (entry: typeof ordered[number]) => entry.kind === 'scratch' || entry.project.scratch
+            ? 0 : entry.project.pinned ? 1 : 2;
+        ordered.sort((a, b) => rank(a) - rank(b));
         if (!needle) return ordered;
         return ordered.filter(entry => {
             if (entry.kind === 'scratch') return labels.scratchProjectName.toLocaleLowerCase().includes(needle);
@@ -351,8 +322,20 @@ export function DesktopSidebar({
     const sortedProjects = useMemo(() => {
         const scratch = projects.filter((proj) => proj.scratch);
         const regular = projects.filter((proj) => !proj.scratch);
-        return [...scratch, ...regular];
+        return [...scratch, ...regular.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))];
     }, [projects]);
+
+    const projectGroups = useMemo(() => {
+        const groups = new Map<string, ProjectedProject[]>();
+        for (const project of sortedProjects) {
+            if (projectFilterId && project.id !== projectFilterId) continue;
+            const key = project.group ? 'group:' + project.group : project.id;
+            const members = groups.get(key) ?? [];
+            members.push(project);
+            groups.set(key, members);
+        }
+        return [...groups.entries()];
+    }, [projectFilterId, sortedProjects]);
 
     const filteredPickerProjects = useMemo(() => {
         const needle = pickerQuery.trim().toLocaleLowerCase();
@@ -665,6 +648,10 @@ export function DesktopSidebar({
                 icon: <Copy size={13} />,
                 onSelect: () => void window.workspace.copyToClipboard(project.path),
             },
+            ...(!project.scratch && onProjectSettings ? [{
+                id: 'project-settings', label: labels.projectSettings, icon: <Settings size={13} />,
+                onSelect: () => { setSidebarPicker(null); onProjectSettings(project.id); },
+            }] : []),
             { type: 'separator', id: 'sep-p' },
             {
                 id: 'remove',
@@ -1341,12 +1328,14 @@ export function DesktopSidebar({
                     </div>
                 ) : layoutMode === 'projects' && !shelfOpen ? (
                     <ul className="desktop-project-tree">
-                        {sortedProjects.filter((p) => !projectFilterId || p.id === projectFilterId).map((project) => {
-                            const isSelected = selectedProject?.id === project.id;
-                            const isOpen = expandedProjects[project.id] ?? true;
-                            const projItems = visibleThreads.filter((item) => item.project.id === project.id);
+                        {projectGroups.map(([key, members]) => {
+                            const current = members.find(entry => entry.id === selectedProject?.id);
+                            const project = current ?? members.at(0)!;
+                            const isSelected = !!current;
+                            const isOpen = expandedProjects[key] ?? true;
+                            const projItems = visibleThreads.filter(item => members.some(member => member.id === item.project.id));
                             return (
-                                <li key={project.id} className={`desktop-project-node${isSelected ? ' is-selected' : ''}`}>
+                                <li key={key} className={`desktop-project-node${isSelected ? ' is-selected' : ''}`}>
                                     <div
                                         className="desktop-project-row"
                                         onContextMenu={(ev) => openProjectContextMenu(ev, project)}
@@ -1356,7 +1345,7 @@ export function DesktopSidebar({
                                             className="ghost-btn small desktop-project-chevron"
                                             aria-expanded={isOpen}
                                             aria-label={project.name}
-                                            onClick={() => setExpandedProjects((curr) => ({ ...curr, [project.id]: !isOpen }))}
+                                            onClick={() => setExpandedProjects((curr) => ({ ...curr, [key]: !isOpen }))}
                                         >
                                             {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} className={isRtl ? 'rtl-flip' : undefined} />}
                                         </button>
@@ -1370,7 +1359,8 @@ export function DesktopSidebar({
                                         >
                                             <ProjectBadge project={project} />
                                             <span className="desktop-project-name">
-                                                <bdi dir="auto">{project.scratch ? labels.scratchProjectName : project.name}</bdi>
+                                                <bdi dir="auto">{project.scratch ? labels.scratchProjectName : project.group || project.name}</bdi>
+                                                {project.pinned && <Pin size={11} aria-label={labels.projectPin} />}
                                             </span>
                                         </button>
                                         <div className="desktop-project-actions">
@@ -1398,6 +1388,13 @@ export function DesktopSidebar({
                                     </div>
                                     {isOpen && (
                                         <div className="xratu-thread-feed is-nested">
+                                            {members.length > 1 && members.map(member => (
+                                                <button type="button" className="settings-ghost-action" key={member.id}
+                                                    title={member.path} onClick={() => onSelectProject(member.id)}
+                                                    onContextMenu={event => openProjectContextMenu(event, member)}>
+                                                    <ProjectBadge project={member} /><bdi dir="auto">{member.name}</bdi>
+                                                </button>
+                                            ))}
                                             {projItems.length === 0
                                                 ? <p className="desktop-tree-muted">{t('sessionsEmpty')}</p>
                                                 : projItems.map(renderThreadCard)}

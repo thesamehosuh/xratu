@@ -1,5 +1,8 @@
+import { SkillMarketplace, validMarketPath, readMarketReceipt } from '../host/skill-marketplace';
+import { command, reply } from '../shared/contracts';
+import { setOfflineMode } from '../../packages/engine/src/networkPolicy';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -466,4 +469,99 @@ test('Upgrade compatibility: legacy memory.md reaches prompts, legacy RPC handle
         await ecosystem.stopAll();
         await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
+});
+
+test('skills.sh preview binds a reviewed package to one project and verifies every resource before install', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-market-'));
+    const home = path.join(root, 'home');
+    const workspace = path.join(root, 'project');
+    await Promise.all([fs.mkdir(home), fs.mkdir(workspace)]);
+    const before = globalThis.fetch;
+    t.after(async () => {
+        globalThis.fetch = before;
+        setOfflineMode(false);
+        await fs.rm(root, { force: true, recursive: true });
+    });
+    const projectId = randomUUID();
+    const entry = { source: 'test/skills', skillId: 'demo', name: 'demo', installs: 5 };
+    const preview = { type: 'previewSkill' as const, source: entry.source, skillId: entry.skillId, projectId };
+    const browse = { type: 'browseSkills' as const, feed: 'hot' as const, query: '', page: 0 };
+    const market = new SkillMarketplace(home);
+    for (const source of ['../test', 'bad\\name/demo', 'https://other.invalid']) {
+        assert.equal(command.safeParse({ ...preview, source }).success, false);
+    }
+    for (const name of ['../file', 'C:\\file', 'x/y:stream', 'CON.txt', 'x/NUL', 'x/.. ', '/absolute', '.git/config']) {
+        assert.equal(validMarketPath(name), false);
+    }
+    const content = '---\nname: demo\ndescription: >-\n  Verify the\n  application\n---\nUse the checklist.';
+    const data = new Map([['SKILL.md', content], ['references/guide.md', 'original']]);
+    let changed = false;
+    let link = false;
+    globalThis.fetch = async (input, init) => {
+        assert.equal(init?.redirect, 'error');
+        const url = String(input);
+        if (url === 'https://skills.sh/api/skills/hot/0' || url === 'https://skills.sh/api/search?q=test+query&limit=100') {
+            return Response.json({ skills: [entry, { ...entry, source: '../escape' }], hasMore: true });
+        }
+        if (url === 'https://api.github.com/repos/test/skills/git/trees/HEAD?recursive=1') {
+            return Response.json({ truncated: false, tree: [...data].map(([file, text]) => ({
+                path: 'skills/demo/' + file, mode: link ? '120000' : '100644', type: 'blob', size: text.length,
+                sha: createHash('sha1').update(`blob ${text.length}\0${text}`).digest('hex'),
+            })) });
+        }
+        const file = url.replace('https://raw.githubusercontent.com/test/skills/HEAD/skills/demo/', '');
+        assert.ok(data.has(file));
+        return new Response(changed && file !== 'SKILL.md' ? 'modified' : data.get(file));
+    };
+    setOfflineMode(true);
+    assert.deepEqual(await market.handle(browse), { status: 'error', code: 'offlineBlocked' });
+    setOfflineMode(false);
+    assert.deepEqual(await market.handle(preview, workspace), { status: 'skillMarketError', reason: 'marketMissing' });
+    assert.deepEqual(await market.handle(browse), { status: 'skillCatalog', entries: [entry], hasMore: true });
+    assert.deepEqual(await market.handle({ ...browse, query: 'test query' }), { status: 'skillCatalog', entries: [entry], hasMore: false });
+    link = true;
+    assert.deepEqual(await market.handle(preview, workspace), { status: 'skillMarketError', reason: 'marketInvalid' });
+    link = false;
+    const review = async () => {
+        const response = await market.handle(preview, workspace);
+        assert.ok(response?.status === 'skillPreview');
+        assert.ok(reply.safeParse(response).success);
+        assert.equal(response.content, content);
+        return { type: 'installSkill' as const, token: response.token, projectId, scope: 'project' as const };
+    };
+    const first = await review();
+    const stale = { status: 'skillMarketError', reason: 'marketChanged' };
+    assert.deepEqual(await market.handle({ ...first, projectId: randomUUID() }, workspace), stale);
+    changed = true;
+    assert.deepEqual(await market.handle(first, workspace), stale);
+    assert.deepEqual(await fs.readdir(workspace), []);
+    changed = false;
+    const request = await review();
+    assert.equal(await market.handle(request, workspace), undefined);
+    assert.deepEqual(await market.handle(request, workspace), stale);
+    const installed = resolveSkillForRun(workspace, 'demo', new Set(), home);
+    assert.ok(installed.status === 'ok');
+    assert.equal(installed.skill.description, 'Verify the application');
+    assert.equal(readSkillResource(installed.skill.dirPath, 'references/guide.md'), 'original');
+    assert.deepEqual(await market.handle(await review(), workspace), { status: 'skillMarketError', reason: 'marketConflict' });
+    const receipt = readMarketReceipt(installed.skill.dirPath)!;
+    assert.equal(receipt.source, entry.source);
+    data.set('references/guide.md', 'updated');
+    const update = { ...await review(), replaceRevision: receipt.revision };
+    assert.equal(await market.handle(update, workspace), undefined);
+    assert.equal(readSkillResource(installed.skill.dirPath, 'references/guide.md'), 'updated');
+    const next = readMarketReceipt(installed.skill.dirPath)!;
+    assert.notEqual(next.revision, receipt.revision);
+    await fs.writeFile(path.join(installed.skill.dirPath, 'local.txt'), 'local');
+    assert.deepEqual(await market.handle({ ...await review(), replaceRevision: next.revision }, workspace),
+        { status: 'skillMarketError', reason: 'marketConflict' });
+    assert.equal(await fs.readFile(path.join(installed.skill.dirPath, 'local.txt'), 'utf8'), 'local');
+    const globalRequest = { ...await review(), scope: 'global' as const };
+    assert.equal(await market.handle(globalRequest, workspace), undefined);
+    assert.equal(resolveSkillForRun(undefined, 'demo', new Set(), home).status, 'ok');
+    const other = path.join(root, 'other');
+    await fs.mkdir(other);
+    await fs.symlink(home, path.join(other, '.xratu'), process.platform === 'win32' ? 'junction' : 'dir');
+    assert.deepEqual(await market.handle(await review(), other), { status: 'skillMarketError', reason: 'marketStorage' });
+    assert.deepEqual(await fs.readdir(home), ['.xratu']);
 });

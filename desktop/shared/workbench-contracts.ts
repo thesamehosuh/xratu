@@ -25,7 +25,7 @@ export type ProjectScript = z.infer<typeof projectScript>;
 export const saveProjectScriptsCmd = z.strictObject({
     type: z.literal('saveProjectScripts'),
     projectId: id,
-    scripts: z.array(projectScript).max(32),
+    scripts: z.array(projectScript),
 });
 export type SaveProjectScriptsInput = Omit<z.input<typeof saveProjectScriptsCmd>, 'type'>;
 
@@ -208,6 +208,7 @@ export const searchProjectContentCmd = z.strictObject({
 
 export const detectProjectScriptsCmd = z.strictObject({
     type: z.literal('detectProjectScripts'),
+    source: z.enum(['package', 't3']).optional(),
     projectId: id,
     sessionId: id.optional(),
 });
@@ -277,7 +278,7 @@ export const workbenchReplies = [
     }),
     z.strictObject({
         status: z.literal('detectedScripts'),
-        scripts: z.array(projectScript).max(32),
+        scripts: z.array(projectScript),
     }),
 ] as const;
 

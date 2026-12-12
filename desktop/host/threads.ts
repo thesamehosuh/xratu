@@ -111,7 +111,7 @@ import {
 } from '../shared/workflow-contracts';
 import { outputLimit } from '../shared/thread-limits';
 import {
-    composerModelSelection, queuedTurnItem, threadMessage, threadPageSize, type ComposerModelSelection,
+    turnMode, composerModelSelection, queuedTurnItem, threadMessage, threadPageSize, type ComposerModelSelection,
     threadForkOrigin, type EditReceipt, type MessageStatus, type PendingApprovalBatch, type PendingAttentionItem,
     type PendingQuestionBatch, type PendingSecretRequest, type PromptSuggestion, type ProposedPlan, type QueuedTurnItem,
     type ServiceEventPayload, type SubagentAttribution, type ThreadCommand, type ThreadGoal, type ThreadLimitRecovery, type ThreadNavigation,
@@ -296,6 +296,7 @@ interface ThreadMetaEntry {
     forkedFrom?: z.infer<typeof threadForkOrigin>;
     sideChatOf?: { sessionId: string; title: string };
     proxyRoute?: ProxyRouteSpec;
+    defaultMode?: TurnMode;
     composerModel?: ComposerModelSelection;
     pendingQueued?: QueuedTurnItem[];
 }
@@ -314,6 +315,7 @@ const threadMetaMapSchema = z.record(z.uuid(), z.strictObject({
         title: z.string().max(128),
     }).optional(),
     proxyRoute: proxyRouteSpecSchema.optional(),
+    defaultMode: turnMode.optional(),
     composerModel: composerModelSelection.optional(),
     pendingQueued: z.array(queuedTurnItem).max(16).optional(),
 }));
@@ -551,6 +553,7 @@ function buildThreadSnapshot(
         ...(meta?.sideChatOf ? { sideChatOf: meta.sideChatOf } : {}),
         ...(meta?.proxyRoute ? { proxyRoute: meta.proxyRoute } : {}),
         ...(active?.externalOrigin || meta?.externalOrigin ? { externalOrigin: true } : {}),
+        ...(meta?.defaultMode ? { defaultMode: meta.defaultMode } : {}),
         ...(meta?.composerModel ? { composerModel: meta.composerModel } : {}),
         ...(childSessionCount && childSessionCount > 0 ? { childSessionCount } : {}),
         ...(extras?.promptSuggestion !== undefined ? { promptSuggestion: extras.promptSuggestion } : {}),
@@ -1266,6 +1269,10 @@ export class Threads {
         return false;
     }
 
+    hasActiveProject(projectId: string): boolean {
+        return !!this.activeForProject(projectId);
+    }
+
     private activeForProject(projectId: string, sessionId?: string | null): ActiveTurn | undefined {
         if (sessionId) {
             const turn = this.active.get(sessionId);
@@ -1589,11 +1596,21 @@ export class Threads {
             if (command.select !== false && selected && !this.active.has(selected)) {
                 const existing = await store.load(selected);
                 const meta = (await this.loadProjectThreadMeta(project.id))[selected];
-                if (existing && existing.workspace === workspace && existing.uiHistory.length === 0 && !existing.renamed && !meta?.composerModel) {
+                if (existing && existing.workspace === workspace && existing.uiHistory.length === 0 && !existing.renamed && !meta?.composerModel
+                    && !project.modelOverride && !project.defaultCli && meta?.defaultMode === project.defaultMode
+                    && project.defaultWorkspace !== 'worktree') {
                     return { sessionId: selected };
                 }
             }
             const created = await store.create(workspace, 'xratu');
+            if (command.select !== false && (project.defaultMode || project.modelOverride || project.defaultCli)) {
+                await this.updateThreadMeta(project.id, created.id, meta => ({
+                    ...meta,
+                    defaultMode: project.defaultMode ?? 'full',
+                    ...(project.modelOverride && { composerModel: { engineId: 'xratu', ...project.modelOverride } }),
+                    ...(project.defaultCli && { composerModel: project.defaultCli }),
+                }));
+            }
             this.emit({ type: 'threadsChanged', projectId: command.projectId });
             return { sessionId: created.id };
         }

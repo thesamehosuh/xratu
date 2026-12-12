@@ -24,7 +24,7 @@ if (process.platform === 'darwin') {
 }
 import {
     serviceEventEnvelope,
-    type Command, type Locale, type Reply,
+    type Command, type Locale, type ProjectedProject, type Reply,
 } from '../shared/contracts';
 import {
     isAllowedModelEndpoint, isInsecureRemoteHttpEndpoint, isLocalModelEndpoint, maskApiKey,
@@ -48,7 +48,7 @@ import { ExternalApiServer } from './external-api-server';
 import { canonicalFolder, ProjectStore } from './project-store';
 import { listProjectDirectory, readProjectFilePreview } from './browse-project-folders';
 import {
-    checkoutGitBranch, cloneGitRepository, commitGitChanges, createGitWorktree, detectProjectScripts,
+    checkoutGitBranch, cloneGitRepository, commitGitChanges, createGitWorktree, detectProjectScripts, detectT3Scripts,
     getGitBranches, getGitFileDiff, getGitStatus, initGitRepository, listGitWorktrees, removeGitWorktree,
     searchProjectContent, stageGitFiles,
 } from './git-ops';
@@ -73,6 +73,7 @@ import { MihomoManager } from './mihomo-manager';
 import { TerminalManager } from './terminal-manager';
 import { Threads } from './threads';
 import { ImportedHistory } from './history-import';
+import { SkillMarketplace } from './skill-marketplace';
 import { EcosystemManager } from './ecosystem-manager';
 import { UsageLedger } from './usage-ledger';
 import { PullRequestManager } from './pr-manager';
@@ -150,6 +151,7 @@ function subscribeEvents(listener: (event: ServiceEvent) => void): () => void {
 
 let currentLocale = boot[1];
 const store = new ProjectStore(...boot);
+const skillMarketplace = new SkillMarketplace();
 const ecosystem = new EcosystemManager(boot[0], {
     seal: async (ownerId, endpoint, key) => {
         const res = await keyring({ operation: 'seal', payload: { ownerId, endpoint, key } });
@@ -618,6 +620,17 @@ async function handle(command: Command, external?: ExternalCallContext, signal?:
         emitEvent({ type: 'snapshotChanged' });
     }
     return reply;
+}
+
+async function prepareProjectWorktree(project: ProjectedProject, command: { branch?: string; baseRef?: string } = {}) {
+    const prefs = await store.getDesktopPrefs();
+    return createGitWorktree(boot[0], project.path, {
+        branch: command.branch,
+        branchPrefix: prefs.worktreeBranchPrefix,
+        baseRef: command.baseRef,
+        slugHint: command.branch || project.name,
+        setupScripts: prefs.worktreeRunSetupScripts ? project.scripts : [],
+    });
 }
 
 async function handleInner(command: Command, external?: ExternalCallContext, signal?: AbortSignal): Promise<Reply> {
@@ -1327,7 +1340,12 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         if (!project) return { status: 'error', code: 'invalidRequest' };
         if (!await folderReady(project.path)) return { status: 'error', code: 'folderUnavailable' };
         const { cwd } = await threads.resolveThreadCwd(project.id, project.path, command.sessionId ?? project.sessionId);
-        return { status: 'detectedScripts', scripts: await detectProjectScripts(cwd) };
+        try {
+            return { status: 'detectedScripts', scripts: command.source === 't3'
+                ? await detectT3Scripts(project.path) : await detectProjectScripts(command.source === 'package' ? project.path : cwd) };
+        } catch {
+            return { status: 'error', code: 'invalidRequest' };
+        }
     }
 
     if (command.type === 'searchProjectContent') {
@@ -1403,14 +1421,7 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         const project = await store.getProject(command.projectId);
         if (!project) return { status: 'error', code: 'invalidRequest' };
         if (!await folderReady(project.path)) return { status: 'error', code: 'folderUnavailable' };
-        const prefs = await store.getDesktopPrefs();
-        const created = await createGitWorktree(boot[0], project.path, {
-            branch: command.branch,
-            branchPrefix: prefs.worktreeBranchPrefix,
-            baseRef: command.baseRef,
-            slugHint: command.branch || project.name,
-            setupScripts: prefs.worktreeRunSetupScripts ? project.scripts : [],
-        });
+        const created = await prepareProjectWorktree(project, command);
         if (!created.ok) {
             return { status: 'error', code: 'invalidRequest', detail: created.error };
         }
@@ -1500,6 +1511,21 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
     }
     if (command.type === 'detectMcpInstall') {
         return ecosystem.detectMarketplaceInstall(command.id);
+    }
+    if (command.type === 'browseSkills' || command.type === 'previewSkill' || command.type === 'installSkill') {
+        if (external) return { status: 'error', code: 'invalidRequest' };
+        const id = command.type !== 'browseSkills' && command.projectId;
+        const project = id ? await store.getProject(id) : undefined;
+        if (id && (!project || project.scratch)) return { status: 'error', code: 'invalidRequest' };
+        const writing = command.type === 'installSkill' && command.scope === 'project';
+        if (writing && (!project || !await folderReady(project.path))) return { status: 'error', code: 'folderUnavailable' };
+        const release = writing && project ? threads.tryAcquireCheckoutLease(project.path) : undefined;
+        if (writing && !release) return { status: 'error', code: 'turnBusy' };
+        try {
+            const result = await skillMarketplace.handle(command, project?.path);
+            if (result) return result;
+            return { status: 'skillsState', skills: ecosystem.listSkillViews(project?.path, await store.getDisabledSkills()) };
+        } finally { release?.(); }
     }
     if (command.type === 'listSkills') {
         const project = command.projectId ? await store.getProject(command.projectId) : undefined;
@@ -2136,7 +2162,11 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         if (result.status === 'ok' && !command.connection.auth) sessionKeys.delete(command.projectId);
         return result;
     }
+    if (command.type === 'updateProject' && command.patch.archived && threads.hasActiveProject(command.projectId)) {
+        return { status: 'error', code: 'turnBusy' };
+    }
     if (command.type === 'removeProject') {
+        if (threads.hasActiveProject(command.id)) return { status: 'error', code: 'turnBusy' };
         sessionKeys.delete(command.id);
         return store.handle(command);
     }
@@ -2159,10 +2189,17 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         if (navigation.data.type !== 'listThreads' && navigation.data.type !== 'deleteThread' && !await folderReady(project.path)) {
             return { status: 'error', code: 'folderUnavailable' };
         }
+        const worktree = navigation.data.type === 'newThread' && navigation.data.select !== false
+            && project.defaultWorkspace === 'worktree' && !external
+            ? await prepareProjectWorktree(project) : undefined;
+        if (worktree && !worktree.ok) return { status: 'error', code: 'invalidRequest', detail: worktree.error };
         const result = await threads.navigate(project, navigation.data);
         if ('sessionId' in result) {
             if (navigation.data.type === 'newThread' && navigation.data.select === false) {
                 return threads.handle(project, { type: 'readThread', projectId: targetProjectId, sessionId: result.sessionId });
+            }
+            if (worktree) {
+                await threads.bindThreadWorktree(project.id, result.sessionId, worktree.worktreePath, worktree.branch);
             }
             return store.handle({ type: 'selectThread', projectId: targetProjectId, sessionId: result.sessionId });
         }

@@ -8,6 +8,7 @@
  */
 
 import * as fs from 'node:fs';
+import { readMarketReceipt } from './skill-marketplace';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
@@ -468,6 +469,7 @@ export class EcosystemManager {
                 description: s.description,
                 dirPath: s.dirPath,
                 source: s.source,
+                ...(s.source.endsWith('-xratu') && { market: readMarketReceipt(s.dirPath) }),
                 bodyChars: s.bodyChars,
                 enabled,
                 ...(s.error ? { error: s.error } : {}),

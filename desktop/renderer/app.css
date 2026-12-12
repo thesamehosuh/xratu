@@ -5069,6 +5069,10 @@ body .workbench.desktop-app[data-color-scheme] {
     color: var(--page-muted);
     font-size: var(--xratu-fs-xs);
 }
+.desktop-subsession-footer .composer-input-row {
+    padding-inline-end: var(--composer-actions-inset);
+    box-sizing: border-box;
+}
 .desktop-subsession-footer .desktop-subsession-meta {
     padding: 0 var(--composer-control-inset, 14px) 6px;
 }
@@ -17369,3 +17373,148 @@ body .workbench.desktop-app[data-color-scheme="light"]:is([data-contrast-dark]:n
     grid-template-columns: 1fr;
   }
 }
+
+.desktop-project-entry {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    inline-size: 100%;
+    padding: 12px 16px;
+    font: inherit;
+    text-align: start;
+    color: var(--page-ink);
+    background: transparent;
+    border: 0;
+}
+button.desktop-project-entry { cursor: pointer; }
+button.desktop-project-entry + button.desktop-project-entry { border-block-start: 1px solid var(--page-line); }
+button.desktop-project-entry:hover { background: color-mix(in srgb, var(--page-ink) 5%, transparent); }
+.desktop-project-entry .xratu-settings-row-main { flex: 1; overflow-wrap: anywhere; }
+.desktop-project-settings .xratu-monogram-badge { inline-size: 28px; block-size: 28px; font-size: 12px; }
+.desktop-project-entry .xratu-monogram-badge { inline-size: 36px; block-size: 36px; font-size: 14px; }
+.desktop-project-settings .xratu-settings-row-control { flex-wrap: wrap; max-inline-size: 100%; }
+.desktop-project-settings .desktop-field { min-inline-size: 0; max-inline-size: 100%; }
+.desktop-project-settings .desktop-field input { min-inline-size: 0; }
+.desktop-project-settings .settings-section-head, .preferences-page .settings-section-head:has(.desktop-section-title-icon) { flex-wrap: wrap; }
+.desktop-settings-scope { max-inline-size: 40%; }
+.desktop-settings-scope bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.desktop-market-review { color: var(--surface-accent); font-weight: 550; }
+.desktop-market-count { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--page-muted); }
+.desktop-skill-market pre {
+    max-block-size: 32vh;
+    overflow: auto;
+    font: 12px/1.6 var(--vscode-editor-font-family, monospace);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--page-ink) 4%, transparent);
+    margin: 0;
+    padding: 12px;
+}
+.desktop-skill-review .desktop-market-toolbar { margin: 0; }
+.desktop-skill-review pre { max-block-size: clamp(110px, 26vh, 360px); }
+.desktop-install-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    justify-items: start;
+    gap: 6px 12px;
+    padding: 12px 16px;
+    border-block-start: 1px solid var(--page-line);
+}
+.desktop-install-bar > :is(code, p) { grid-column: 1 / -1; }
+.desktop-install-bar > :first-child { max-inline-size: 100%; }
+[dir="rtl"] .desktop-project-entry :is(strong,code)[dir="ltr"] { text-align: right; }
+.desktop-skill-market .settings-section-head { flex-wrap: wrap; }
+.desktop-eco-page .desktop-eco-tabs { max-inline-size: 100%; }
+@media (max-width: 640px) {
+    .desktop-eco-page .desktop-eco-tab { padding-inline: 5px; font-size: 11px; }
+    .desktop-eco-page .desktop-eco-tab svg, .desktop-eco-page .desktop-eco-badge { display: none; }
+    .desktop-skill-market .desktop-project-entry { padding: 10px; gap: 8px; }
+}
+
+.desktop-project-crumb, .desktop-project-identity, .desktop-project-path,
+.desktop-market-toolbar, .desktop-market-source, .desktop-market-link,
+.desktop-market-toolbar .xratu-segmented-btn-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-inline-size: 0;
+}
+.desktop-project-crumb { gap: 12px; color: var(--page-muted); }
+.desktop-project-crumb h2 { color: var(--page-ink); }
+.desktop-project-crumb button, .desktop-project-path, .desktop-market-link, .desktop-icon-trigger {
+    color: var(--page-muted);
+    border: 0;
+    font: inherit;
+    padding: 0;
+    background: none;
+    cursor: pointer;
+}
+.desktop-project-crumb button { white-space: nowrap; }
+.desktop-project-crumb button:hover, .desktop-project-path:hover, .desktop-market-link:hover { color: var(--surface-accent); }
+.desktop-project-identity { gap: 16px; padding-block: 4px 10px; }
+.desktop-project-identity .xratu-settings-row-main { flex: 1; min-inline-size: 0; gap: 5px; }
+.desktop-project-identity strong { font-size: 19px; line-height: 1.4; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.desktop-project-identity .desktop-eco-pill { display: inline-flex; align-items: center; gap: 4px; max-inline-size: 100%; overflow-wrap: anywhere; }
+.desktop-project-path { max-inline-size: 100%; align-self: flex-start; }
+.desktop-project-path code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.desktop-project-path svg { flex: none; }
+.desktop-icon-trigger { position: relative; }
+.desktop-icon-trigger > svg {
+    position: absolute;
+    inset-inline-end: -4px;
+    inset-block-end: -3px;
+    background: var(--desktop-pane);
+    color: var(--page-ink);
+    box-sizing: content-box;
+    padding: 3px;
+    border: 1px solid var(--page-line);
+    border-radius: 50%;
+}
+.desktop-project-identity .xratu-monogram-badge { inline-size: 46px; block-size: 46px; border-radius: 12px; font-size: 18px; }
+.desktop-project-settings .desktop-section-title-icon { color: var(--page-muted); }
+.desktop-skill-market .settings-section-head button:first-child { margin-inline-start: 0; }
+.desktop-market-toolbar { justify-content: space-between; gap: 10px; margin-block: 4px 12px; }
+.desktop-market-toolbar strong { font-size: 13px; }
+.desktop-market-link { font-size: 12px; gap: 3px; }
+.desktop-market-rank { inline-size: 3ch; text-align: center; font-variant-numeric: tabular-nums; color: var(--page-muted); font-size: 12px; }
+.desktop-skill-market svg.desktop-market-history { flex: none; width: 68px; height: 24px; color: var(--surface-accent); opacity: .7; }
+.desktop-market-source { font-size: 12px; color: var(--page-muted); overflow-wrap: anywhere; }
+.desktop-market-source svg { color: var(--surface-accent); flex: none; }
+.desktop-market-count { min-inline-size: 70px; justify-content: flex-end; white-space: nowrap; }
+.desktop-skill-market .desktop-market-review { color: var(--page-muted); display: inline-flex; }
+.desktop-skill-market button:hover .desktop-market-review { color: var(--surface-accent); }
+.desktop-skill-market .desktop-project-entry { padding-block: 10px; }
+.desktop-skill-market .desktop-project-entry strong { font-size: 13px; font-weight: 580; }
+.desktop-eco-page .xratu-skills-toolbar .xratu-eco-project-scope-inline { margin: 0; max-inline-size: 35%; }
+.desktop-eco-page .xratu-skills-toolbar .xratu-eco-project-scope-label { display: none; }
+.desktop-app .desktop-settings-content :is(.desktop-project-settings,.desktop-eco-page) .xratu-skills-search {
+    box-shadow: inset 0 0 0 1px var(--page-line) !important;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--page-ink) 3%, transparent) !important;
+    min-inline-size: 0;
+    margin: 0;
+}
+.desktop-app .desktop-settings-content :is(.desktop-project-settings,.desktop-eco-page) .xratu-skills-search:focus-within {
+    box-shadow: inset 0 0 0 1px var(--desktop-input-focus) !important;
+}
+.desktop-eco-page .xratu-skills-search input { min-inline-size: 0; }
+@media (max-width: 700px) {
+    .desktop-market-history, .desktop-project-open span, .desktop-market-toolbar .xratu-segmented-btn-label svg { display: none; }
+    .desktop-market-count { min-inline-size: unset; }
+    .desktop-skill-market .desktop-project-entry .xratu-monogram-badge { inline-size: 28px; block-size: 28px; font-size: 12px; }
+    .desktop-eco-page .xratu-skills-toolbar { gap: 6px; flex-wrap: wrap; }
+    .desktop-eco-page .xratu-skills-toolbar .xratu-eco-project-scope-inline { max-inline-size: 30%; }
+    .desktop-market-rank { inline-size: 2ch; }
+    .desktop-project-identity { gap: 12px; }
+}
+.desktop-icon-choices {
+    display: flex;
+    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.desktop-icon-choices button[aria-pressed="true"] { box-shadow: 0 0 0 1px var(--surface-accent); }
+.desktop-icon-choices .ghost-btn { padding: 3px; inline-size: auto; block-size: auto; }
+.desktop-app .xratu-monogram-badge > svg.desktop-project-symbol { width: 58%; height: 58%; }

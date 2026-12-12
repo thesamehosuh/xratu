@@ -147,7 +147,7 @@ function App() {
     const [workspaceCardOpen, setWorkspaceCardOpen] = useState(false);
     const [detailPopup, setDetailPopup] = useState<{ kind: 'backgroundJob'; jobId: string } | null>(null);
 
-    const [settingsState, setSettingsState] = useState<{ section: DesktopSettingsSection; returnToComposer?: boolean; autoScanProxyClients?: boolean }>();
+    const [settingsState, setSettingsState] = useState<{ section: DesktopSettingsSection; projectId?: string; returnToComposer?: boolean; autoScanProxyClients?: boolean }>();
     const [usageOpen, setUsageOpen] = useState(false);
     const [downloadsOpen, setDownloadsOpen] = useState(false);
     const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>({
@@ -1628,7 +1628,7 @@ function App() {
                 </span>
             </div>
     );
-    const isOnboarding = !selected && (snapshot?.projects.length ?? 0) === 0;
+    const isOnboarding = !selected && !snapshot?.projects.length && !snapshot?.otherProjects?.length;
     const effectiveSidebarOpen = sidebarOpen && !isOnboarding;
     const showSidebarDock = wide && effectiveSidebarOpen;
     const showSurfaceSide = wide && surfaceOpen && !!selected && !missingSelected;
@@ -1791,6 +1791,7 @@ function App() {
                 onOpenScratch={openScratch}
                 onOpenAddProject={() => setAddProjectOpen(true)}
                 onSelectProject={handleSelectProject}
+                onProjectSettings={(projectId) => setSettingsState({ section: 'projects', projectId })}
                 onRemoveProject={handleRemoveProject}
                 onSelectThread={(projectId, sessionId) => void handleSelectThread(projectId, sessionId)}
                 onNewThread={(projectId) => void handleNewThread(projectId)}
@@ -2308,6 +2309,7 @@ function App() {
                 {settingsState && (
                     <DesktopSettingsModal
                         key="settings-modal"
+                        initialProjectId={settingsState.projectId}
                         initialSection={settingsState.section}
                         autoScanProxyClients={settingsState.autoScanProxyClients}
                         language={language}

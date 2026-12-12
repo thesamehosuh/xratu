@@ -260,7 +260,7 @@ export function DesktopWorkspaceCard({
             const res = await window.workspace.detectProjectScripts(project.id, sessionId);
             if (res.status === 'detectedScripts' && res.scripts.length > 0) {
                 const existingCmds = new Set(scripts.map((s) => s.command));
-                const merged = [...scripts, ...res.scripts.filter((s) => !existingCmds.has(s.command))].slice(0, 32);
+                const merged = [...scripts, ...res.scripts.filter((s) => !existingCmds.has(s.command)).map(s => ({ ...s, id: crypto.randomUUID() }))];
                 const saved = await window.workspace.saveProjectScripts(project.id, merged);
                 if (saved.status === 'ok') onSnapshotChange(saved.snapshot);
             }

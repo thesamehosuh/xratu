@@ -29,6 +29,7 @@ import {
     terminalCreateCmd, terminalKillCmd, terminalListCmd, terminalResizeCmd, terminalWriteCmd,
 } from '../shared/workbench-contracts';
 import {
+    browseSkillsCmd, previewSkillCmd, installSkillCmd,
     createSkillCmd, deleteSkillCmd, detectMcpInstallCmd, getInstructionsCmd, listHooksCmd,
     listMcpStateCmd, listSkillsCmd, listSlashCommandsCmd, loadMcpMarketplaceCmd, readSkillCmd, restartMcpServerCmd,
     saveGlobalInstructionsCmd, saveHooksCmd, saveMcpServersCmd, saveSkillCmd, setProjectTrustCmd, testHookCmd,
@@ -75,7 +76,7 @@ import {
 import { z } from 'zod';
 import {
     browseFolders, channels, clipboardText, command, externalUrl, listAttention, listDirectory, locale,
-  projectId, readFileContent, removeProject, visibleThreads, type BridgeReply, type Reply, type Locale, type WindowState,
+  projectId, readFileContent, removeProject, updateProject, visibleThreads, type BridgeReply, type Reply, type Locale, type WindowState,
 } from '../shared/contracts';
 import type { ServiceEvent } from '../shared/thread-contracts';
 import { defaultLocale, strings } from '../shared/strings';
@@ -693,6 +694,7 @@ function installIpc() {
     });
 
     for (const [channel, schema] of [
+        [channels.updateProject, updateProject],
         [channels.listDirectory, listDirectory],
         [channels.readFileContent, readFileContent],
         [channels.listAttention, listAttention],
@@ -764,6 +766,9 @@ function installIpc() {
         [channels.restartMcpServer, restartMcpServerCmd],
         [channels.loadMcpMarketplace, loadMcpMarketplaceCmd],
         [channels.detectMcpInstall, detectMcpInstallCmd],
+        [channels.browseSkills, browseSkillsCmd],
+        [channels.previewSkill, previewSkillCmd],
+        [channels.installSkill, installSkillCmd],
         [channels.listSkills, listSkillsCmd],
         [channels.toggleSkill, toggleSkillCmd],
         [channels.createSkill, createSkillCmd],

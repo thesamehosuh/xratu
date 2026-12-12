@@ -1,5 +1,5 @@
 import {
-    BookOpen, Check, ChevronDown, ChevronUp, Layers, Pencil, Play, Plus, RefreshCw, Search, Trash2, Webhook, X,
+    BookOpen, Check, ChevronDown, ChevronUp, Layers, Pencil, Play, Plus, RefreshCw, Search, Store, Trash2, Webhook, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Locale, ProjectedProject, Snapshot } from '../../desktop/shared/contracts';
@@ -13,9 +13,10 @@ import { strings } from '../../desktop/shared/strings';
 import { Dropdown } from './components/Dropdown';
 import { MotionTransitionPanel, useSlidingIndicator } from './components/motion/primitives';
 import { InfoTip, SettingsEmptyState, SettingsRow, SettingsSwitch } from './components/SettingsControls';
+import { DesktopSkillMarketplace } from './DesktopSkillMarketplace';
 import { describeSkill } from './desktopSkillCopy';
 
-type EcoTab = 'skills' | 'rules' | 'hooks';
+type EcoTab = 'market' | 'skills' | 'rules' | 'hooks';
 
 export function DesktopEcosystemSettings({
     language,
@@ -38,10 +39,10 @@ export function DesktopEcosystemSettings({
         return project && !project.scratch ? [project] : [];
     }, [project, projects]);
     const [selectedProjectId, setSelectedProjectId] = useState<string>(
-        () => (project && !project.scratch ? project.id : selectableProjects[0]?.id ?? ''),
+        () => (project && !project.scratch ? project.id : ''),
     );
     const activeProject = useMemo(
-        () => selectableProjects.find((p) => p.id === selectedProjectId) ?? selectableProjects[0],
+        () => selectableProjects.find((p) => p.id === selectedProjectId),
         [selectableProjects, selectedProjectId],
     );
     const [tab, setTab] = useState<EcoTab>('skills');
@@ -56,6 +57,8 @@ export function DesktopEcosystemSettings({
     // Skills state
     const [skills, setSkills] = useState<DesktopSkillView[]>([]);
     const [skillQuery, setSkillQuery] = useState('');
+    const [marketSkill, setMarketSkill] = useState<DesktopSkillView>();
+    const [removeSkill, setRemoveSkill] = useState<string>();
     const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
     const [showNewSkill, setShowNewSkill] = useState(false);
     const [newSkillName, setNewSkillName] = useState('');
@@ -82,9 +85,13 @@ export function DesktopEcosystemSettings({
     const [testingHookId, setTestingHookId] = useState<string | null>(null);
     const [hookTestResult, setHookTestResult] = useState<HookExecutionResultView | null>(null);
 
+    const selectedScope = useRef(activeProject?.id);
+    selectedScope.current = activeProject?.id;
+    const skillsRevision = useRef(0);
     const refreshSkills = useCallback(async () => {
+        const revision = ++skillsRevision.current;
         const res = await window.workspace.listSkills(activeProject?.id).catch(() => undefined);
-        if (res?.status === 'skillsState') setSkills(res.skills);
+        if (revision === skillsRevision.current && res?.status === 'skillsState') setSkills(res.skills);
     }, [activeProject?.id]);
 
     useEffect(() => {
@@ -255,8 +262,14 @@ export function DesktopEcosystemSettings({
                 <Dropdown
                     label={labels.projects}
                     value={activeProject?.id ?? ''}
-                    options={selectableProjects.map((p) => ({ value: p.id, label: p.name }))}
-                    onChange={(value) => setSelectedProjectId(value)}
+                    options={[{ value: '', label: labels.mcpScopeGlobal }, ...selectableProjects.map((p) => ({ value: p.id, label: p.name }))]}
+                    onChange={(value) => {
+                        setSkills([]);
+                        skillsRevision.current++;
+                        setMarketSkill(undefined);
+                        setRemoveSkill(undefined);
+                        setSelectedProjectId(value);
+                    }}
                 />
             </div>
         ) : null
@@ -287,6 +300,16 @@ export function DesktopEcosystemSettings({
                         <button
                             type="button"
                             role="tab"
+                            aria-selected={tab === 'market'}
+                            className={`desktop-eco-tab${tab === 'market' ? ' active' : ''}`}
+                            onClick={() => { setMarketSkill(undefined); setTab('market'); }}
+                        >
+                            <Store size={13} aria-hidden="true" />
+                            <span>{labels.mcpTabMarketplace}</span>
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
                             aria-selected={tab === 'rules'}
                             className={`desktop-eco-tab${tab === 'rules' ? ' active' : ''}`}
                             onClick={() => setTab('rules')}
@@ -313,6 +336,21 @@ export function DesktopEcosystemSettings({
                 {error && <p className="settings-status error" role="alert">{error}</p>}
 
                 <MotionTransitionPanel activeKey={tab} className="desktop-settings-tab-content">
+
+                {tab === 'market' && (
+                    <DesktopSkillMarketplace key={activeProject?.id} language={language} project={activeProject} skills={skills}
+                        initialSkill={marketSkill} scopePicker={renderProjectScopeBar()}
+                        onInstalled={(next, name) => {
+                            if (selectedScope.current !== activeProject?.id) return;
+                            skillsRevision.current++;
+                            setSkills(next);
+                            setEditingSkill(null);
+                            setShowNewSkill(false);
+                            setSkillQuery(name);
+                            setTab('skills');
+                            setNotice(labels.marketSuccess);
+                        }} />
+                )}
                 {tab === 'skills' && (
                     <>
                         {editingSkill ? (
@@ -371,6 +409,7 @@ export function DesktopEcosystemSettings({
                                             </button>
                                         )}
                                     </div>
+                                    {renderProjectScopeBar()}
                                     <div className="desktop-eco-head-actions">
                                         <button type="button" className="ghost-btn small xratu-refresh-btn" aria-label={labels.refresh} title={labels.refresh} onClick={() => void refreshSkills()}>
                                             <RefreshCw size={13} aria-hidden="true" />
@@ -446,6 +485,11 @@ export function DesktopEcosystemSettings({
                                                                     <span className={`desktop-eco-pill${skill.source === 'builtin' ? ' is-accent' : ''}`} dir={skill.source === 'builtin' ? 'auto' : 'ltr'}>
                                                                         {skill.source === 'builtin' ? labels.skillSourceBuiltin : skill.source}
                                                                     </span>
+                                                                    {skill.market && <button className="desktop-market-link" dir="ltr"
+                                                                        title={labels.marketFind} aria-label={labels.marketFind + ' ' + skill.name}
+                                                                        onClick={() => { setMarketSkill(skill); setTab('market'); }}>
+                                                                        <Store size={13} />{skill.market.source}
+                                                                    </button>}
                                                                     {skill.shadowed && <span className="desktop-eco-pill">{labels.skillShadowed}</span>}
                                                                 </div>
                                                                 {description && (
@@ -486,10 +530,7 @@ export function DesktopEcosystemSettings({
                                                                         className="ghost-btn small"
                                                                         aria-label={`${labels.deleteConnection}: ${skill.name}`}
                                                                         title={labels.deleteConnection}
-                                                                        onClick={async () => {
-                                                                            const res = await window.workspace.deleteSkill(skill.dirPath, activeProject?.id).catch(() => undefined);
-                                                                            if (res?.status === 'skillsState') setSkills(res.skills);
-                                                                        }}
+                                                                        onClick={() => setRemoveSkill(skill.dirPath)}
                                                                     >
                                                                         <Trash2 size={13} />
                                                                     </button>
@@ -505,6 +546,19 @@ export function DesktopEcosystemSettings({
                                                                 />
                                                             </div>
                                                         </div>
+                                                        {removeSkill === skill.dirPath && <div className="xratu-settings-subpanel">
+                                                            <strong>{labels.marketRemove}</strong>
+                                                            <code dir="ltr" className="desktop-eco-endpoint">{skill.dirPath}</code>
+                                                            <div className="desktop-eco-actions">
+                                                                <button className="settings-ghost-action" onClick={() => setRemoveSkill(undefined)}>{labels.cancel}</button>
+                                                                <button className="settings-ghost-action is-danger" onClick={async () => {
+                                                                    setRemoveSkill(undefined);
+                                                                    const res = await window.workspace.deleteSkill(skill.dirPath, activeProject?.id).catch(() => undefined);
+                                                                    if (res?.status === 'skillsState') setSkills(res.skills);
+                                                                    else setError(labels.invalidRequest);
+                                                                }}>{labels.deleteConnection}</button>
+                                                            </div>
+                                                        </div>}
                                                     </li>
                                                 );
                                             })}

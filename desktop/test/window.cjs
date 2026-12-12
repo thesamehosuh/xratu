@@ -435,7 +435,7 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
         assert.deepEqual(await page.evaluate(() => Object.keys(window.workspace).sort()), [
             'answerQuestion', 'answerSecretRequest', 'antigravityAuthCancel', 'antigravityAuthLogout',
             'antigravityAuthStart', 'antigravityAuthStatus', 'antigravityAuthSubmit',
-            'backgroundTerminal', 'browseFolders', 'browserCommand', 'cancelAntigravityInstall', 'cancelAppUpdate', 'cancelOpenCodeInstall',
+            'backgroundTerminal', 'browseFolders', 'browseSkills', 'browserCommand', 'cancelAntigravityInstall', 'cancelAppUpdate', 'cancelOpenCodeInstall',
             'checkAppUpdates', 'chooseHistory', 'chooseWallpaper', 'clearUsageHistory', 'cloneGitProject', 'commitHistory', 'compactThread',
             'consumeCliResetCredit', 'copyToClipboard', 'createAgentProfile', 'createApiToken',
             'createChildSession', 'createSkill', 'createWorktree', 'decideApproval', 'decideEdit',
@@ -444,13 +444,13 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
             'discoverLocalRuntimes', 'dismissPromptSuggestion', 'downloadAction', 'downloadAppUpdate', 'editAction', 'exportMarkdown', 'forkThread',
             'getAppUpdateState', 'getExternalApiState', 'getInstructions', 'getNetworkState',
             'getUsageState', 'gitBranches', 'gitCheckout', 'gitCommit', 'gitDiff', 'gitStage', 'gitStatus',
-            'initGitProject', 'inspectConnectionModels', 'inspectModels', 'installAntigravityEngine', 'installAppUpdate', 'installOpenCodeEngine', 'killBackgroundJob',
+            'initGitProject', 'inspectConnectionModels', 'inspectModels', 'installAntigravityEngine', 'installAppUpdate', 'installOpenCodeEngine', 'installSkill', 'killBackgroundJob',
             'linkPullRequest', 'listAgentProfiles', 'listAttention', 'listBackgroundJobs', 'listChildSessions',
             'listDirectory', 'listDownloads', 'listHistory', 'listHooks', 'listMcpState', 'listPullRequests',
             'listRoutines', 'listSkills', 'listSlashCommands', 'listThreads', 'listWorkspaceFiles', 'listWorktrees',
             'loadMcpMarketplace', 'manageThreadGoal', 'newThread', 'oauthCancelSignIn', 'oauthGetState', 'oauthSignOut', 'oauthStartSignIn',
             'oauthSubmitManualCode', 'onNewThreadRequested', 'onOpenRequested', 'onServiceEvent',
-            'onServiceLost', 'onSettingsRequested', 'onWindowStateChanged', 'openExternalUrl', 'openFolder', 'openScratch', 'organizeThread',
+            'onServiceLost', 'onSettingsRequested', 'onWindowStateChanged', 'openExternalUrl', 'openFolder', 'openScratch', 'organizeThread', 'previewSkill',
             'proxyAddSubscription', 'proxyApplyPendingReload', 'proxyCommitExternalImport', 'proxyFindWorkingNode', 'proxyGetStatus',
             'proxyRefreshSubscription', 'proxyRemoveSubscription', 'proxyRestartCore', 'proxyScanExternalClients', 'proxySelectDefaultNode',
             'proxySetDownloadRoute', 'proxySetSubsystemRoute', 'proxySetThreadRoute', 'proxyTestNodes',
@@ -467,7 +467,7 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
             'setProjectModelOverride', 'setProjectTrust', 'setVisibleThreads', 'startCliReview', 'startDownload', 'startTurn', 'steerTurn',
             'stopChildSession', 'stopTurn', 'terminalCreate', 'terminalKill', 'terminalList', 'terminalResize',
             'terminalWrite', 'testHook', 'testNetworkRoute', 'toggleRoutine', 'toggleSkill',
-            'unlinkPullRequest', 'updateLimitRecovery', 'updateLiveSessionOptions', 'updateQueuedTurn', 'watchPullRequest', 'windowClose', 'windowGetState',
+            'unlinkPullRequest', 'updateLimitRecovery', 'updateLiveSessionOptions', 'updateProject', 'updateQueuedTurn', 'watchPullRequest', 'windowClose', 'windowGetState',
             'windowMinimize', 'windowToggleFullscreen', 'windowToggleMaximize',
         ]);
 
@@ -4833,6 +4833,114 @@ test('portable v2rayN database imports from the native folder picker and pins a 
         await pop.waitFor({ state: 'detached' });
     } finally {
         await app?.close().catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+});
+
+test('Projects manager and skills.sh marketplace in both locales', { timeout: 115_000 }, async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-manager-'));
+    const profile = path.join(root, 'Profile');
+    const repo = path.join(root, 'Atlas');
+    let app;
+    try {
+        await fs.mkdir(repo);
+        await fs.mkdir(profile);
+        const id = require('node:crypto').randomUUID();
+        const live = process.env.XRATU_QA_LIVE_SKILLS === '1';
+        await fs.writeFile(path.join(profile, 'projects.json'), JSON.stringify({
+            version: 1, locale: 'en', projects: [{ id, name: 'Atlas', path: await fs.realpath(repo) }],
+            ...(!live && { network: { offline: true, proxyMode: 'auto', proxyUrl: '', noProxy: '' } }),
+        }));
+        app = await launch(profile);
+        const page = await app.firstWindow();
+        page.setDefaultTimeout(18_000);
+        for (const locale of ['en', 'fa']) {
+            const fa = locale === 'fa';
+            if (fa) {
+                await page.evaluate(() => window.workspace.setLocale('fa'));
+                await page.reload();
+            }
+            await page.setViewportSize({ width: 1280, height: 740 });
+            await page.locator('aside.desktop-sidebar').getByRole('button', { name: fa ? 'تنظیمات' : 'Settings', exact: true }).click();
+            const dialog = page.locator('.desktop-settings-modal');
+            const nav = dialog.locator('.desktop-settings-nav');
+            await nav.getByRole('button', { name: fa ? 'پروژه ها' : 'Projects', exact: true }).click();
+            await dialog.locator('button.desktop-project-entry').first().waitFor();
+            if (screenshotDirectory) await verifySettingsLayout(page, locale, 'project-list');
+            await dialog.locator('button.desktop-project-entry').click();
+            if (!fa) {
+                const name = dialog.getByLabel('Project name', { exact: true });
+                await name.fill('Atlas Studio');
+                await name.press('Enter');
+                await dialog.getByText('Atlas Studio', { exact: true }).first().waitFor();
+                const icon = dialog.getByRole('button', { name: 'Project icon', exact: true });
+                await icon.click();
+                await dialog.getByRole('button', { name: 'Rocket', exact: true }).click();
+                await dialog.getByRole('button', { name: 'Rocket', pressed: true }).waitFor();
+                await dialog.getByRole('button', { name: 'Sky blue' }).click();
+                await dialog.getByRole('button', { name: 'Sky blue', pressed: true }).waitFor();
+                if (screenshotDirectory) await verifySettingsLayout(page, locale, 'icon-picker');
+                await icon.click();
+                await dialog.getByRole('switch', { name: 'Pin project' }).click();
+                await dialog.getByRole('switch', { name: 'Pin project', checked: true }).waitFor();
+                await dialog.getByRole('button', { name: 'Archive', exact: true }).click();
+                await dialog.getByRole('button', { name: 'Restore project' }).click();
+                await dialog.getByRole('button', { name: 'Archive', exact: true }).waitFor();
+            }
+            await dialog.locator('.desktop-icon-trigger .tone-sky .desktop-project-symbol').waitFor();
+            if (!fa) {
+                await dialog.getByRole('button', { name: 'Provider', exact: true }).click();
+                await page.getByRole('option', { name: 'Codex', exact: true }).click();
+                await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+            }
+            await dialog.locator('.desktop-project-settings').getByText('Codex', { exact: true }).first().waitFor();
+            assert.equal(await dialog.locator('.desktop-project-settings input').first().inputValue(), 'Atlas Studio');
+            await verifySettingsLayout(page, locale, 'manager');
+            await nav.getByRole('button', { name: fa ? 'مهارت ها، قوانین و هوک ها' : 'Skills, rules & hooks', exact: true }).click();
+            await dialog.getByRole('tab', { name: fa ? 'فروشگاه' : 'Marketplace', exact: true }).click();
+            const market = dialog.locator('.desktop-skill-market');
+            const search = market.getByRole('searchbox');
+            if (live) {
+                await market.locator('button.desktop-project-entry').first().waitFor();
+                await verifySettingsLayout(page, locale, 'leaderboard');
+                await search.fill('find-skills');
+                await market.locator('button.desktop-project-entry').filter({ hasText: 'vercel-labs/skills' }).first().waitFor();
+            } else {
+                await market.getByRole('alert').waitFor();
+                await search.fill('x');
+                await market.getByRole('status').waitFor();
+            }
+            await verifySettingsLayout(page, locale, 'market');
+            if (live && !fa) {
+                await market.locator('button.desktop-project-entry').filter({ hasText: 'vercel-labs/skills' }).first().click();
+                await market.getByRole('button', { name: 'Install skill' }).waitFor();
+                await verifySettingsLayout(page, locale, 'review');
+                await market.getByRole('button', { name: 'Install skill' }).click();
+                await dialog.getByText('$find-skills', { exact: true }).first().waitFor();
+                assert.match(await fs.readFile(path.join(repo, '.xratu/skills/find-skills/SKILL.md'), 'utf8'), /name: find-skills/);
+                await dialog.getByRole('button', { name: 'Find in Marketplace find-skills', exact: true }).click();
+                await market.locator('button.desktop-project-entry').filter({ hasText: 'vercel-labs/skills' }).first().click();
+                await market.getByRole('button', { name: 'Up to date' }).waitFor();
+            }
+        }
+        const saved = await page.evaluate(id => window.workspace.updateProject(id, {
+            defaultMode: 'ask', defaultWorkspace: 'worktree',
+        }), id);
+        assert.equal(saved.status, 'ok');
+        const failed = await page.evaluate(id => window.workspace.newThread(id), id);
+        assert.equal(failed.status, 'error');
+        execFileSync('git', ['init', '-q', repo], { windowsHide: true });
+        execFileSync('git', ['-C', repo, '-c', 'user.name=Xratu QA', '-c', 'user.email=qa@xratu.local',
+            'commit', '-q', '--allow-empty', '-m', 'Initial commit'], { windowsHide: true });
+        const next = await page.evaluate(id => window.workspace.newThread(id), id);
+        assert.equal(next.status, 'ok');
+        const { thread } = await page.evaluate(id => window.workspace.readThread(id), id);
+        assert.equal(thread.defaultMode, 'ask');
+        assert.deepEqual(thread.composerModel, { engineId: 'codex', model: 'default' });
+        assert.ok(thread.worktreePath && thread.worktreePath !== repo);
+        assert.ok(thread.worktreeBranch);
+    } finally {
+        if (app) await app.close();
         await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
     }
 });

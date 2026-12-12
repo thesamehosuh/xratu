@@ -665,6 +665,7 @@ export function DesktopThread({
     const activeEngine: DesktopEngineId = composerModel?.engineId
         ?? thread?.run?.engineId
         ?? (thread?.model || thread?.messages.length ? thread.engineId : undefined)
+        ?? (project.modelOverride ? 'xratu' : project.defaultCli?.engineId)
         ?? snapshot?.engineConfig?.activeEngine
         ?? 'xratu';
     const isCliEngine = activeEngine !== 'xratu';
@@ -681,6 +682,7 @@ export function DesktopThread({
         ? (
             (composerModel?.engineId === activeEngine ? composerModel.model : undefined)
             ?? (thread?.engineId === activeEngine && thread?.model ? thread.model : undefined)
+            ?? (project.defaultCli?.engineId === activeEngine ? project.defaultCli.model : undefined)
             ?? snapshot?.engineConfig?.cliModels?.[activeEngine]
             ?? 'default'
         )
@@ -740,7 +742,7 @@ export function DesktopThread({
             return { ...prev, [bucketKey]: [...list.slice(-24), entry] };
         });
     }, []);
-    const defaultThreadMode: TurnMode = embeddedSideChat ? 'plan' : 'full';
+    const defaultThreadMode: TurnMode = embeddedSideChat ? 'plan' : thread?.defaultMode ?? (!thread?.messages.length ? project.defaultMode : undefined) ?? 'full';
     const modeThreadKey = selectedSessionId ? `${projectId}:${selectedSessionId}` : threadKey;
     const [modeByThread, setModeByThread] = useState<Record<string, TurnMode>>({});
     const [lastBuildModeByThread, setLastBuildModeByThread] = useState<Record<string, Exclude<TurnMode, 'plan'>>>({});

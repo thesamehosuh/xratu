@@ -287,6 +287,7 @@ export const threadSnapshot = z.strictObject({
     title: z.string().max(128).nullable().optional(),
     model: z.string().max(256).nullable(),
     engineId: desktopEngineId.optional(),
+    defaultMode: turnMode.optional(),
     composerModel: composerModelSelection.optional(),
     messages: z.array(threadMessage).max(40),
     run: activeRunSnapshot.nullable(),
