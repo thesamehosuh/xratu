@@ -1,3 +1,4 @@
+import { readBoundedFile } from '../tooling/boundedRead';
 /**
  * Read-only, cross-platform subscription & config importer from installed
  * desktop proxy clients (Clash Verge / Rev, Mihomo Party / Clash Party,
@@ -15,7 +16,7 @@
 
 import { readV2rayDatabase, v2rayProfiles } from './v2rayN';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, readFile } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import * as os from 'node:os';
 import path from 'node:path';
 import {
@@ -60,9 +61,9 @@ const MAX_PROFILES = 60;
 
 async function readRegularFileBounded(filePath: string): Promise<string | null> {
     try {
-        const st = await lstat(filePath);
-        if (!st.isFile() || st.size === 0 || st.size > MAX_READ_BYTES) return null;
-        return (await readFile(filePath, 'utf8')).replace(/^\uFEFF/, '');
+        const bytes = await readBoundedFile(filePath, MAX_READ_BYTES, true);
+        if (!bytes.length || bytes.length > MAX_READ_BYTES) return null;
+        return bytes.toString('utf8').replace(/^\uFEFF/, '');
     } catch {
         return null;
     }

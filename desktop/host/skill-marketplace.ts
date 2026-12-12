@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { readBoundedFile, readBoundedFileSync } from '../../packages/engine/src/tooling/boundedRead';
+import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
@@ -41,9 +41,9 @@ const receiptFile = '.xratu-source.json';
 export function readMarketReceipt(dir: string) {
     try {
         const file = path.join(dir, receiptFile);
-        const info = lstatSync(file);
-        if (!info.isFile() || info.size > 1024) return;
-        return marketReceipt.parse(JSON.parse(readFileSync(file, 'utf8')));
+        const bytes = readBoundedFileSync(file, 1024, true);
+        if (bytes.length > 1024) return;
+        return marketReceipt.parse(JSON.parse(bytes.toString('utf8')));
     } catch { return undefined; }
 }
 
@@ -72,9 +72,10 @@ async function assertUnmodified(target: string, source: string, expected: string
             if (relative === receiptFile) continue;
             if (entry.isDirectory()) { await walk(file); continue; }
             if (!entry.isFile() || files.length >= 2048) throw new MarketError('marketConflict');
-            total += (await lstat(file)).size;
+            const bytes = await readBoundedFile(file, packageLimit - total, true);
+            total += bytes.length;
             if (total > packageLimit) throw new MarketError('marketConflict');
-            files.push({ relative, sha: blobHash(await readFile(file)) });
+            files.push({ relative, sha: blobHash(bytes) });
         }
     }
     await walk(target);

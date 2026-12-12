@@ -55,6 +55,7 @@ export async function discoverRuntimeState(dataDir?: string): Promise<XratuRunti
             parsed.version !== 1
             || typeof parsed.pid !== 'number'
             || typeof parsed.origin !== 'string'
+            || !isLoopbackOrigin(parsed.origin)
             || !isProcessAlive(parsed.pid)
         ) {
             return undefined;

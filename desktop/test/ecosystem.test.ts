@@ -472,7 +472,7 @@ test('Upgrade compatibility: legacy memory.md reaches prompts, legacy RPC handle
 });
 
 test('skills.sh preview binds a reviewed package to one project and verifies every resource before install', async t => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-market-'));
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-market-')));
     const home = path.join(root, 'home');
     const workspace = path.join(root, 'project');
     await Promise.all([fs.mkdir(home), fs.mkdir(workspace)]);

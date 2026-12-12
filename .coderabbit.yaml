@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 reviews:
-  # Keep executable code, tests and the desktop stylesheet within the review limit.
+  # Keep executable source and tests within the review limit.
   path_filters:
     - "!.gitignore"
     - "!README.fa.md"
@@ -18,3 +18,6 @@ reviews:
     - "!webview-ui/src/styles/tailwind.css"
     - "!webview-ui/src/styles/workSurface.css"
     - "!.coderabbit.yaml"
+    - "!desktop/renderer/app.css"
+    - "!eslint.config.mjs"
+    - "!packages/sdk/package.json"

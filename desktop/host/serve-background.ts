@@ -11,7 +11,7 @@ export async function serveInBackground(args: string[], dataDir?: string): Promi
         const state = await discoverRuntimeState(directory);
         if (!state) return undefined;
         try {
-            const response = await fetch(`${state.origin}/v1/health`, { signal: AbortSignal.timeout(2000) });
+            const response = await fetch(`${state.origin}/v1/health`, { redirect: 'error', signal: AbortSignal.timeout(2000) });
             const health = await response.json() as { ok?: boolean; app?: string; pid?: number };
             if (response.ok && health.ok && health.app === 'xratu-desktop' && health.pid === state.pid) {
                 return { ...state, ready: true, reused: true, dataDir: directory };

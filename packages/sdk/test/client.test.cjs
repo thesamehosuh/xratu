@@ -147,3 +147,20 @@ test('SDK reports a locked proxy vault instead of an empty node list',async()=>{
   const client=new XratuClient('http://127.0.0.1','test',{fetchImpl:async()=>Response.json({status:'proxyStatus',proxy:{vaultState:'locked',nodes:[]}})});
   await assert.rejects(()=>client.proxy.listNodes(),e=>e.code==='proxy_vault_locked');
 });
+
+
+test('runtime discovery rejects remote origins before health requests', async () => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { discoverRuntimeState } = require('../out/index.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-discovery-'));
+  try {
+    for (const origin of ['https://example.com', 'http://example.com', 'file:///tmp/test']) {
+      await fs.writeFile(path.join(dir, 'runtime-state.json'), JSON.stringify({ version: 1, pid: process.pid, origin }));
+      assert.equal(await discoverRuntimeState(dir), undefined);
+    }
+    await fs.writeFile(path.join(dir, 'runtime-state.json'), JSON.stringify({ version: 1, pid: process.pid, origin: 'http://127.0.0.1:1234' }));
+    assert.equal((await discoverRuntimeState(dir)).origin, 'http://127.0.0.1:1234');
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});

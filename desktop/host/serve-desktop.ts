@@ -61,7 +61,7 @@ export async function serveWithDesktopRuntime(dataDir: string, config: Partial<E
                 const found = await discoverRuntimeState(dataDir);
                 if (!found) return;
                 try {
-                    const response = await fetch(`${found.origin}/v1/health`, { signal: AbortSignal.timeout(2000) });
+                    const response = await fetch(`${found.origin}/v1/health`, { redirect: 'error', signal: AbortSignal.timeout(2000) });
                     const health = await response.json() as { ok?: boolean; app?: string; pid?: number; nativeHostPid?: number; capabilities?: { keyring?: boolean } };
                     if (response.ok && health.ok && health.app === 'xratu-desktop' && health.pid === found.pid && health.capabilities?.keyring) {
                         const hostPid = health.nativeHostPid;

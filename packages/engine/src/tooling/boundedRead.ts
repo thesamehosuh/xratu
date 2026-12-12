@@ -3,21 +3,29 @@ import * as fs from 'fs/promises';
 
 /** Read at most limit + 1 bytes so callers can detect overflow without
  * materializing a growing file. A descriptor pins the selected file. */
-export async function readBoundedFile(file: string, limit: number): Promise<Buffer> {
+export async function readBoundedFile(file: string, limit: number, rejectLinks = false): Promise<Buffer> {
     if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('Invalid read limit');
-    const handle = await fs.open(file, 'r');
+    const before = rejectLinks ? await fs.lstat(file) : undefined;
+    if (before && !before.isFile()) throw new Error('Not a regular file');
+    const handle = await fs.open(file, fsSync.constants.O_RDONLY | (rejectLinks ? fsSync.constants.O_NOFOLLOW ?? 0 : 0) | (fsSync.constants.O_NONBLOCK ?? 0));
     try {
-        if (!(await handle.stat()).isFile()) throw new Error('Not a regular file');
+        const info = await handle.stat();
+        if (!info.isFile()) throw new Error('Not a regular file');
+        if (before && (before.dev !== info.dev || before.ino !== info.ino)) throw new Error('File changed');
         return await readBoundedHandle(handle, limit);
     } finally { await handle.close(); }
 }
 
 /** Synchronous counterpart to `readBoundedFile` for descriptor-pinned reads. */
-export function readBoundedFileSync(file: string, limit: number): Buffer {
+export function readBoundedFileSync(file: string, limit: number, rejectLinks = false): Buffer {
     if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('Invalid read limit');
-    const fd = fsSync.openSync(file, 'r');
+    const before = rejectLinks ? fsSync.lstatSync(file) : undefined;
+    if (before && !before.isFile()) throw new Error('Not a regular file');
+    const fd = fsSync.openSync(file, fsSync.constants.O_RDONLY | (rejectLinks ? fsSync.constants.O_NOFOLLOW ?? 0 : 0) | (fsSync.constants.O_NONBLOCK ?? 0));
     try {
-        if (!fsSync.fstatSync(fd).isFile()) throw new Error('Not a regular file');
+        const info = fsSync.fstatSync(fd);
+        if (!info.isFile()) throw new Error('Not a regular file');
+        if (before && (before.dev !== info.dev || before.ino !== info.ino)) throw new Error('File changed');
         const chunks: Buffer[] = [];
         let length = 0;
         while (length <= limit) {

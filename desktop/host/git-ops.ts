@@ -1,3 +1,4 @@
+import { readBoundedFile } from '../../packages/engine/src/tooling/boundedRead';
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises';
@@ -490,9 +491,9 @@ export async function removeGitWorktree(
 
 export async function detectT3Scripts(cwd: string): Promise<ProjectScript[]> {
     const file = path.join(cwd, 't3.json');
-    const info = await lstat(file);
-    if (!info.isFile() || info.size > 1_000_000) throw new Error('Invalid t3.json');
-    const { scripts } = JSON.parse(await readFile(file, 'utf8'));
+    const bytes = await readBoundedFile(file, 1_000_000, true);
+    if (bytes.length > 1_000_000) throw new Error('Invalid t3.json');
+    const { scripts } = JSON.parse(bytes.toString('utf8'));
     if (!Array.isArray(scripts) || scripts.length > 50) throw new Error('Invalid scripts');
     return scripts.map(({ name, command, icon }, index) => projectScript.parse({
         id: 't3-' + index, name, command, icon: icon ?? 'play',
@@ -505,9 +506,9 @@ export async function detectProjectScripts(cwd: string): Promise<ProjectScript[]
     const pkgPath = path.join(cwd, 'package.json');
     let raw: string;
     try {
-        const info = await lstat(pkgPath);
-        if (!info.isFile() || info.size > 2_000_000) return [];
-        raw = await readFile(pkgPath, 'utf8');
+        const bytes = await readBoundedFile(pkgPath, 2_000_000, true);
+        if (bytes.length > 2_000_000) return [];
+        raw = bytes.toString('utf8');
     } catch {
         return [];
     }
