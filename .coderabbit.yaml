@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  # Keep executable code, tests and the desktop stylesheet within the review limit.
+  path_filters:
+    - "!.gitignore"
+    - "!README.fa.md"
+    - "!README.md"
+    - "!THIRD_PARTY_NOTICES.txt"
+    - "!integrations/hermes/LICENSE"
+    - "!integrations/hermes/README.md"
+    - "!integrations/hermes/SDK_CHANGES.md"
+    - "!integrations/hermes/TEST_REPORT.md"
+    - "!integrations/hermes/catalog/README.md"
+    - "!integrations/hermes/catalog/plugin.yaml.in"
+    - "!integrations/hermes/catalog/pyproject.toml.in"
+    - "!integrations/hermes/vendor/LICENSE.xratu"
+    - "!packages/sdk/README.md"
+    - "!webview-ui/src/styles/tailwind.css"
+    - "!webview-ui/src/styles/workSurface.css"
+    - "!.coderabbit.yaml"
