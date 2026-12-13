@@ -209,6 +209,7 @@ export function DesktopSidebar({
     const [query, setQuery] = useState('');
     const [searchState, setSearchState] = useState<{ query: string; results: Array<ThreadSummary & { projectId: string }> } | null>(null);
     const [threadsByProject, setThreadsByProject] = useState<Record<string, { sessions: ThreadSummary[]; active: string | null; selected: string | null }>>({});
+    const [threadLoadFailed, setThreadLoadFailed] = useState(false);
     const [loadingThreads, setLoadingThreads] = useState(false);
     const [editingKey, setEditingKey] = useState<string | null>(null);
     const [editValue, setEditValue] = useState('');
@@ -249,34 +250,42 @@ export function DesktopSidebar({
     );
 
     const loadAllThreads = useCallback(async () => {
+        const seq = ++loadSeqRef.current;
+        let failed = false;
         const currentProjects = projectsRef.current;
         if (!currentProjects.length) {
+            setLoadingThreads(false);
+            setThreadLoadFailed(false);
             setThreadsByProject({});
             return;
         }
-        const seq = ++loadSeqRef.current;
         setLoadingThreads(true);
         try {
             const entries = await Promise.all(
                 currentProjects.map(async (proj) => {
-                    const reply = await window.workspace.listThreads(proj.id, 0).catch(() => undefined);
-                    if (reply?.status === 'threads') {
+                    let partial: (typeof threadsByProject)[string] | null = null;
+                    for (let attempt = 0; attempt < 2 && seq === loadSeqRef.current; attempt++) {
+                        const reply = await window.workspace.listThreads(proj.id, 0).catch(() => undefined);
+                        if (reply?.status !== 'threads' || seq !== loadSeqRef.current) break;
                         onRememberLegacySession(proj.id, reply.selected);
                         const sessions = [...reply.sessions];
                         let offset = reply.nextOffset;
                         while (offset != null && seq === loadSeqRef.current) {
                             const page = await window.workspace.listThreads(proj.id, offset, reply.snapshotId).catch(() => undefined);
-                            if (page?.status !== 'threads') return [proj.id, null] as const;
+                            if (page?.status !== 'threads' || (page.nextOffset != null && page.nextOffset <= offset)) break;
                             sessions.push(...page.sessions);
-                            if (page.nextOffset !== null && page.nextOffset <= offset) return [proj.id, null] as const;
                             offset = page.nextOffset;
                         }
-                        return [proj.id, { sessions, active: reply.active, selected: reply.selected }] as const;
+                        const data = { sessions, active: reply.active, selected: reply.selected };
+                        if (offset == null) return [proj.id, data] as const;
+                        if (!partial || sessions.length > partial.sessions.length) partial = data;
                     }
-                    return [proj.id, null] as const;
+                    failed = true;
+                    return [proj.id, partial] as const;
                 }),
             );
             if (seq !== loadSeqRef.current) return;
+            setThreadLoadFailed(failed);
             setThreadsByProject((prev) => {
                 const next = { ...prev };
                 for (const [id, data] of entries) {
@@ -1406,6 +1415,9 @@ export function DesktopSidebar({
                     </ul>
                 ) : (
                     <div className="xratu-thread-feed" role="list">
+                        {threadLoadFailed && !loadingThreads && (
+                            <button className="settings-ghost-action" onClick={() => void loadAllThreads()}>{labels.tryAgain}</button>
+                        )}
                         {loadingThreads && allThreads.length === 0 && draftCards.length === 0 ? (
                             <p className="desktop-tree-muted" role="status">{t('sessionsLoading')}</p>
                         ) : visibleThreads.length === 0 && draftCards.length === 0 ? (

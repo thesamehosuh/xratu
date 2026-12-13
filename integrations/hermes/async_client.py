@@ -2,10 +2,17 @@
 
 import asyncio
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import threading
 from types import SimpleNamespace
 
 _END = object()
+_CONTROL_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xratu-control")
+
+
+async def control(function, *args, **kwargs):
+    return await asyncio.get_running_loop().run_in_executor(_CONTROL_EXECUTOR, partial(function, *args, **kwargs))
 
 
 class Call:
@@ -29,7 +36,7 @@ class Call:
             return await asyncio.shield(worker)
         except asyncio.CancelledError:
             # Cancellation itself may wait for a pipe or request lock.
-            dispatch = asyncio.create_task(asyncio.to_thread(self.cancel))
+            dispatch = asyncio.create_task(control(self.cancel))
             # The request thread owns its descriptors and reaps its own helper.
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(asyncio.gather(asyncio.shield(dispatch), asyncio.shield(worker)), 8)
@@ -68,13 +75,13 @@ class Stream:
         return value
 
     async def aclose(self):
-        await asyncio.wait_for(asyncio.shield(asyncio.create_task(asyncio.to_thread(self.call.cancel))), 8)
         def close():
             with self.lock:
                 self.closed = True
                 if not self.reading:
                     self.iterator.close()
-        await asyncio.to_thread(close)
+        await control(close)
+        await asyncio.wait_for(asyncio.shield(asyncio.create_task(control(self.call.cancel))), 8)
 
     async def close(self):
         await self.aclose()
@@ -96,7 +103,7 @@ class AsyncXratuClient:
         return Stream(result, call) if kwargs.get('stream') else result
 
     def cancel(self):
-        return asyncio.create_task(asyncio.to_thread(self.sync_client.cancel))
+        return asyncio.create_task(control(self.sync_client.cancel))
 
     async def close(self):
-        await asyncio.wait_for(asyncio.shield(asyncio.create_task(asyncio.to_thread(self.sync_client.close))), 8)
+        await asyncio.wait_for(asyncio.shield(asyncio.create_task(control(self.sync_client.close))), 8)

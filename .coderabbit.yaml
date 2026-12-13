@@ -28,3 +28,5 @@ reviews:
     - "!desktop/test/packaged-smoke.cjs"
     - "!desktop/test/window.cjs"
     - "!webview-ui/test/cli-ui.test.tsx"
+    - "!integrations/hermes/controls/plugin.yaml"
+    - "!integrations/hermes/plugin.yaml"

@@ -1217,9 +1217,14 @@ export class MihomoManager {
     }
 
     private readonly groupSelections = new Map<string, Promise<boolean>>();
-    async selectGroupProxy(group: string, targetProxy: string): Promise<boolean> {
+    async selectGroupProxy(group: string, targetProxy: string | (() => string | null)): Promise<boolean> {
         const previous = this.groupSelections.get(group) ?? Promise.resolve(true);
-        const next = previous.catch(() => false).then(() => this.putGroupProxy(group, targetProxy));
+        const next = previous.catch(() => false).then(async () => {
+            const target = typeof targetProxy === 'function' ? targetProxy() : targetProxy;
+            const accepted = await this.putGroupProxy(group, target ?? 'DIRECT');
+            if (accepted && group === 'XRATU-OPENCODE') this.opencodeNodeId = target;
+            return accepted;
+        });
         this.groupSelections.set(group, next);
         void next.finally(() => { if (this.groupSelections.get(group) === next) this.groupSelections.delete(group); });
         return next;
@@ -1339,10 +1344,10 @@ export class MihomoManager {
         const enabledNodes = this.allNodes().filter((n) => n.enabled);
         if (enabledNodes.length === 0) {
             this.activeNodeId = null;
-            this.opencodeNodeId = null;
             await Promise.all([
                 this.selectGroupProxy('XRATU-DEFAULT', 'DIRECT'),
-                this.selectGroupProxy('XRATU-OPENCODE', 'DIRECT'),
+                // An empty pool uses DIRECT without making it a sticky hunt winner.
+                this.selectGroupProxy('XRATU-OPENCODE', () => null),
                 this.selectGroupProxy('XRATU-BROWSER', 'DIRECT'),
                 this.selectGroupProxy('XRATU-TERMINAL', 'DIRECT'),
             ]);
@@ -1355,11 +1360,8 @@ export class MihomoManager {
         await this.selectGroupProxy('XRATU-DEFAULT', defaultNode);
 
         // OpenCode sticky slot (preserve DIRECT if OpenCode Smart selected direct exit)
-        const ocNode = this.opencodeNodeId === 'DIRECT'
-            ? 'DIRECT'
-            : enabledNodes.find(n => n.id === this.opencodeNodeId)?.id ?? defaultNode;
-        this.opencodeNodeId = ocNode;
-        await this.selectGroupProxy('XRATU-OPENCODE', ocNode);
+        await this.selectGroupProxy('XRATU-OPENCODE', () => this.opencodeNodeId === 'DIRECT'
+            ? 'DIRECT' : enabledNodes.find(n => n.id === this.opencodeNodeId)?.id ?? defaultNode);
 
         // Browser & Terminal dedicated listener groups
         const browserTarget = cfg.subsystemDefaults.browser === 'auto'
@@ -1738,13 +1740,14 @@ export class MihomoManager {
             throw new Error('No profiles were selected to import.');
         }
 
+        let duplicateSkips = 0;
         let importedSubs = 0;
         let importedNodes = 0;
         let skipped = 0;
 
         for (const cand of selected) {
             if (cand.sourceType === 'inline' && this.subscriptions.some(sub => sub.sourceType === 'inline' && sub.rawSource === cand.rawSource)) {
-                skipped++;
+                skipped++; duplicateSkips++;
                 continue;
             }
             let nodes = cand.nodes;
@@ -1816,7 +1819,7 @@ export class MihomoManager {
 
         this.stagedExternalImport = null;
 
-        if (importedSubs === 0 && skipped === selected.length) {
+        if (importedSubs === 0 && duplicateSkips === selected.length) {
             return { status: this.getStatus(), importedCount: 0, skippedCount: skipped };
         }
         if (importedSubs === 0) {
@@ -1876,7 +1879,7 @@ export class MihomoManager {
         if (scope === 'opencode-free' && resolvedRoute.startsWith('node:')) {
             const target = this.getNodeById(resolvedRoute.slice(5));
             if (target?.enabled) {
-                this.opencodeNodeId = target.id;
+                if (!this.isRunning()) this.opencodeNodeId = target.id;
                 if (this.isRunning()) {
                     await this.selectGroupProxy('XRATU-OPENCODE', target.id);
                     await this.closeConnectionsForUserHost('opencode', 'opencode.ai');
@@ -2339,7 +2342,6 @@ export class MihomoManager {
                         await this.saveReputation();
                         return outcome;
                     }
-                    this.opencodeNodeId = outcome.nodeId;
                     await this.closeConnectionsForUserHost('opencode', 'opencode.ai');
                 } else {
                     this.activeNodeId = outcome.nodeId;

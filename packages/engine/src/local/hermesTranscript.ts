@@ -78,6 +78,15 @@ export function hermesAnswer(text: string, turn: HermesTurn, streaming = false):
             else if (char === '{' || char === '[') depth++;
             else if ((char === '}' || char === ']') && --depth === 0) { end = i + 1; break; }
         }
+        // A storage trim may have removed JSON delimiters inside the tool block.
+        if (!streaming && (end < 0 || !text.slice(end).trimStart().startsWith(close))) {
+            const marker = /\n\[\.\.\.clipped \d+ chars\.\.\.\]\n/.exec(text.slice(start));
+            const last = text.lastIndexOf(close);
+            if (marker && last > start + marker.index) {
+                from = last + close.length;
+                continue;
+            }
+        }
         if (end < 0) return visible;
         while (/\s/.test(text[end] ?? '') && end < text.length) end++;
         if (!text.startsWith(close, end)) return visible;
@@ -108,7 +117,7 @@ export function effectiveHermesTurns(rows: Row[]): Map<string, HermesTurn> {
     const turns = new Map<string, HermesTurn>();
     let reviewing = false;
     for (const row of rows) {
-        const turn = hermesTurn(row) ?? (row.role === 'assistant' ? row.hermes : undefined);
+        const turn = hermesTurn(row) ?? (row?.role === 'assistant' ? row.hermes : undefined);
         if (!turn || !row.id) continue;
         if (turns.has(row.id)) continue;
         if (turn.review || turn.text) reviewing = Boolean(turn.review);

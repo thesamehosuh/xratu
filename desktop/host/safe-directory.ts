@@ -1,6 +1,6 @@
 import path from 'node:path';
 type Token = object;
-type Entry = { name: string; type: 'file' | 'directory' | 'link' | 'other' };
+type Entry = { executable?: boolean; name: string; type: 'file' | 'directory' | 'link' | 'other' };
 interface NativeDirectory {
     pin(root: string): Token;
     child(parent: Token, name: string, create: boolean): Token;

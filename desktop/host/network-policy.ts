@@ -294,7 +294,7 @@ export function resolveProxyUrlForRoute(
     // Built-in managed Mihomo multiplexing
     if (currentConfig.proxyMode === 'builtin') {
         if (!mihomoManager || !mihomoManager.isRunning()) {
-            return { proxyUrl: null, effectiveRoute: 'direct', usingBuiltIn: false };
+            throw new Error('The selected built-in proxy route could not start');
         }
         const isAutoLike = effectiveSpec === 'auto' || effectiveSpec === 'opencode-smart';
         if (isAutoLike && targetUrl) {

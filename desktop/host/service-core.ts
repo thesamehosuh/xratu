@@ -1,3 +1,4 @@
+import { resolveScopedThreadRoute } from './network-policy';
 import { normalizeBuiltinProxyConfig } from '../shared/network';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -49,7 +50,7 @@ import { ExternalApiServer } from './external-api-server';
 import { canonicalFolder, ProjectStore } from './project-store';
 import { listProjectDirectory, readProjectFilePreview } from './browse-project-folders';
 import {
-    checkoutGitBranch, cloneGitRepository, commitGitChanges, createGitWorktree, detectProjectScripts, detectT3Scripts,
+    checkoutGitBranch, cloneGitRepository, commitGitChanges, createGitWorktree, retryGitWorktreeSetup, detectProjectScripts, detectT3Scripts,
     getGitBranches, getGitFileDiff, getGitStatus, initGitRepository, listGitWorktrees, removeGitWorktree,
     searchProjectContent, stageGitFiles,
 } from './git-ops';
@@ -623,16 +624,29 @@ async function handle(command: Command, external?: ExternalCallContext, signal?:
     return reply;
 }
 
-async function prepareProjectWorktree(project: ProjectedProject, command: { branch?: string; baseRef?: string } = {}, signal?: AbortSignal) {
+// These paths come only from successful Git creation in this service. A retry
+// must match the initiating thread (or new-thread action), branch and base.
+const retainedWorktrees = new Map<string, { worktreePath: string; branch: string }>();
+async function prepareProjectWorktree(project: ProjectedProject, command: { branch?: string; baseRef?: string; sessionId?: string } = {}, signal?: AbortSignal) {
     const prefs = await store.getDesktopPrefs();
-    return createGitWorktree(boot[0], project.path, {
-        signal,
-        branch: command.branch,
-        branchPrefix: prefs.worktreeBranchPrefix,
-        baseRef: command.baseRef,
-        slugHint: command.branch || project.name,
-        setupScripts: prefs.worktreeRunSetupScripts ? project.scripts : [],
-    });
+    const key = JSON.stringify([project.id, command.sessionId, command.branch, command.baseRef]);
+    const setupScripts = prefs.worktreeRunSetupScripts ? project.scripts : [];
+    const retained = retainedWorktrees.get(key);
+    const created = retained
+        ? await retryGitWorktreeSetup(project.path, retained, { signal, setupScripts })
+        : await createGitWorktree(boot[0], project.path, {
+            signal, branch: command.branch, branchPrefix: prefs.worktreeBranchPrefix,
+            baseRef: command.baseRef, slugHint: command.branch || project.name, setupScripts,
+        });
+    if (created.ok && (created.setupFailed || signal?.aborted)) {
+        retainedWorktrees.set(key, { worktreePath: created.worktreePath, branch: created.branch });
+    } else retainedWorktrees.delete(key);
+    return created;
+}
+
+function retainedWorktreeError(created: { worktreePath: string; setupOutput?: string }): Reply {
+    return { status: 'error', code: 'invalidRequest', detailKey: 'worktreeSetupFailed',
+        detail: [created.worktreePath, created.setupOutput].filter(Boolean).join('\n').slice(0, 1024) };
 }
 
 async function handleInner(command: Command, external?: ExternalCallContext, signal?: AbortSignal): Promise<Reply> {
@@ -1024,7 +1038,11 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
     if (command.type === 'proxySetThreadRoute') {
         const proj = await store.getProject(command.projectId);
         if (!proj) return { status: 'error', code: 'invalidRequest' };
-        const effectiveRoute = command.route === 'inherit' ? normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin).foreignThreadRoute : command.route;
+        const effectiveRoute = command.route === 'inherit'
+            ? command.providerScope
+                ? resolveScopedThreadRoute('', normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin), { providerScope: command.providerScope })
+                : await threads.inheritedThreadRoute(proj, command.sessionId, id => store.resolveConnectionForProject(proj.id, id))
+            : command.route;
         if (effectiveRoute !== 'direct' && getActiveNetworkConfig().proxyMode === 'builtin') {
             const proxy = mihomoManager.getStatus();
             if (proxy.vaultState === 'locked' || proxy.vaultState === 'error') {
@@ -1428,7 +1446,7 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         if (!created.ok) {
             return { status: 'error', code: 'invalidRequest', detail: created.error };
         }
-        if (created.setupFailed || signal?.aborted) return { status: 'error', code: 'invalidRequest', detail: `Worktree retained at ${created.worktreePath}. Setup did not complete. ${created.setupOutput ?? ''}`.slice(0, 2048) };
+        if (created.setupFailed || signal?.aborted) return retainedWorktreeError(created);
         await threads.bindThreadWorktree(project.id, command.sessionId, created.worktreePath, created.branch);
         return {
             status: 'worktreeReady',
@@ -2197,16 +2215,12 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
             && project.defaultWorkspace === 'worktree' && !external
             ? await prepareProjectWorktree(project, {}, signal) : undefined;
         if (worktree && !worktree.ok) return { status: 'error', code: 'invalidRequest', detail: worktree.error };
-        if (worktree && (worktree.setupFailed || signal?.aborted)) return { status: 'error', code: 'invalidRequest', detail: `Worktree retained at ${worktree.worktreePath}. Setup did not complete. ${worktree.setupOutput ?? ''}`.slice(0, 2048) };
+        if (worktree && (worktree.setupFailed || signal?.aborted)) return retainedWorktreeError(worktree);
         signal?.throwIfAborted();
-        const result = await threads.navigate(project, navigation.data);
+        const result = await threads.navigate(project, navigation.data, worktree?.ok ? worktree : undefined);
         if ('sessionId' in result) {
             if (navigation.data.type === 'newThread' && navigation.data.select === false) {
                 return threads.handle(project, { type: 'readThread', projectId: targetProjectId, sessionId: result.sessionId });
-            }
-            if (worktree) {
-                signal?.throwIfAborted();
-                await threads.bindThreadWorktree(project.id, result.sessionId, worktree.worktreePath, worktree.branch);
             }
             signal?.throwIfAborted();
             return store.handle({ type: 'selectThread', projectId: targetProjectId, sessionId: result.sessionId });

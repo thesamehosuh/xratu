@@ -16,6 +16,13 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(O_PATH)
+constexpr int traversal = O_PATH;
+#elif defined(O_SEARCH)
+constexpr int traversal = O_SEARCH;
+#else
+constexpr int traversal = O_RDONLY;
+#endif
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
@@ -100,11 +107,12 @@ static napi_value undefined(napi_env env) {
   return result;
 }
 #ifdef _WIN32
-static Ptr openWindows(const std::filesystem::path &path) {
+static Ptr openWindows(const std::filesystem::path &path,
+                       DWORD sharing = FILE_SHARE_READ) {
   auto d = std::make_shared<Directory>();
   d->path = path;
   d->handle = CreateFileW(
-      path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+      path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, sharing,
       nullptr, OPEN_EXISTING,
       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (d->handle == INVALID_HANDLE_VALUE)
@@ -130,7 +138,7 @@ static Ptr openChild(Ptr parent, const std::string &child, bool create) {
   if (create && mkdirat(parent->fd, child.c_str(), 0700) && errno != EEXIST)
     fail("Create directory");
   d->fd = openat(parent->fd, child.c_str(),
-                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                 traversal | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (d->fd < 0)
     fail("Open directory");
 #endif
@@ -159,7 +167,7 @@ static napi_value pin(napi_env env, napi_callback_info info) {
     d = openWindows(path.root_path());
 #else
     d = std::make_shared<Directory>();
-    d->fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    d->fd = open("/", traversal | O_DIRECTORY | O_CLOEXEC);
     if (d->fd < 0)
       fail("Open root");
 #endif
@@ -342,13 +350,18 @@ static napi_value list(napi_env env, napi_callback_info info) {
     napi_value result;
     check(napi_create_array(env, &result));
     uint32_t index = 0;
-    auto add = [&](const std::string &name, const char *type) {
+    auto add = [&](const std::string &name, const char *type, int executable = -1) {
       if (name == "." || name == "..")
         return;
       napi_value item;
       check(napi_create_object(env, &item));
       check(napi_set_named_property(env, item, "name", text(env, name)));
       check(napi_set_named_property(env, item, "type", text(env, type)));
+      if (executable >= 0) {
+        napi_value flag;
+        check(napi_get_boolean(env, executable != 0, &flag));
+        check(napi_set_named_property(env, item, "executable", flag));
+      }
       check(napi_set_element(env, result, index++, item));
     };
 #ifdef _WIN32
@@ -388,7 +401,7 @@ static napi_value list(napi_env env, napi_callback_info info) {
       add(entry->d_name, S_ISLNK(st.st_mode)   ? "link"
                          : S_ISDIR(st.st_mode) ? "directory"
                          : S_ISREG(st.st_mode) ? "file"
-                                               : "other");
+                                               : "other", st.st_mode & 0111);
       errno = 0;
     }
     int error = errno;
@@ -408,14 +421,20 @@ static napi_value move(napi_env env, napi_callback_info info) {
     auto to = directory(env, args[2]);
     auto dest = name(env, args[3]);
 #ifdef _WIN32
-    HANDLE sourceHandle = CreateFileW(
+    if (from != to)
+      throw std::runtime_error("Rename requires the same pinned parent");
+    auto sourcePin = std::make_shared<Directory>();
+    sourcePin->handle = CreateFileW(
         (from->path / std::filesystem::u8path(source)).c_str(),
-        DELETE | FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        OPEN_EXISTING,
+        DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (sourceHandle == INVALID_HANDLE_VALUE)
+    if (sourcePin->handle == INVALID_HANDLE_VALUE)
       fail("Open rename source");
+    BY_HANDLE_FILE_INFORMATION attributes;
+    if (!GetFileInformationByHandle(sourcePin->handle, &attributes) ||
+        !(attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attributes.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+      throw std::runtime_error("Unsafe rename source");
     // All destination ancestors remain pinned against reparse/rename. Win32's
     // FileRenameInfo rejects a non-null RootDirectory on supported Windows
     // hosts, so supply the full path while retaining those ancestor handles.
@@ -428,11 +447,19 @@ static napi_value move(napi_env env, napi_callback_info info) {
     rename->FileNameLength =
         static_cast<DWORD>(destination.size() * sizeof(wchar_t));
     memcpy(rename->FileName, destination.data(), rename->FileNameLength);
+    // NTFS opens the destination parent for add access during rename. Allow
+    // write sharing only for that operation. Overlap the two parent handles
+    // so the parent is never movable, and hold the source against deletion
+    // so its parent cannot become empty and be converted to a junction.
+    auto shared = openWindows(to->path, FILE_SHARE_READ | FILE_SHARE_WRITE);
+    std::swap(to->handle, shared->handle);
+    shared.reset();
     BOOL moved =
-        SetFileInformationByHandle(sourceHandle, FileRenameInfo, rename,
+        SetFileInformationByHandle(sourcePin->handle, FileRenameInfo, rename,
                                    static_cast<DWORD>(storage.size()));
     DWORD error = GetLastError();
-    CloseHandle(sourceHandle);
+    auto restored = openWindows(to->path);
+    std::swap(to->handle, restored->handle);
     if (!moved) {
       SetLastError(error);
       fail("Move directory");

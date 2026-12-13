@@ -442,6 +442,25 @@ export async function createGitWorktree(
     }
 
     const canonicalWorktree = await realpath(targetPath).catch(() => targetPath);
+    return setupGitWorktree(canonicalWorktree, branch, options);
+}
+
+export async function retryGitWorktreeSetup(
+    projectRoot: string, retained: { worktreePath: string; branch: string },
+    options: { setupScripts?: ProjectScript[]; signal?: AbortSignal },
+): ReturnType<typeof createGitWorktree> {
+    const worktrees = await listGitWorktrees(projectRoot);
+    const match = worktrees.find(entry => entry.path === retained.worktreePath && entry.branch === retained.branch
+        && !entry.isPrimary && !entry.prunable && !entry.bare && !entry.detached);
+    if (!match || await realpath(match.path).catch(() => undefined) !== match.path) {
+        return { ok: false, error: 'The retained worktree is no longer available.' };
+    }
+    return setupGitWorktree(match.path, retained.branch, options);
+}
+
+async function setupGitWorktree(
+    canonicalWorktree: string, branch: string, options: { setupScripts?: ProjectScript[]; signal?: AbortSignal },
+): ReturnType<typeof createGitWorktree> {
     const setupOutputs: string[] = [];
     let setupFailed = !!options.signal?.aborted;
     for (const script of options.setupScripts ?? []) {

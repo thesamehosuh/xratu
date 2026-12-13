@@ -106,6 +106,8 @@ export const skillSource = z.enum([
 export type DesktopSkillSource = z.infer<typeof skillSource>;
 
 export const marketReceipt = z.strictObject({
+    // Legacy receipts only hash file contents. Windows has no POSIX execute bit.
+    contentRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     source: z.string().max(180).regex(/^[\w-][\w.-]*\/[\w-][\w.-]*$/),
     revision: z.string().regex(/^[a-f0-9]{64}$/),
 });

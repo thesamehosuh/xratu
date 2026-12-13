@@ -37,7 +37,7 @@ import { parseSubscriptionPayload } from '../../packages/engine/src/network/subs
 import {
     applyNetworkConfig,
     buildProxyEnvForSubprocess,
-    resolveProxyUrlForRoute,
+    resolveProxyUrlForRoute, getProxyDispatcherForUrlAsync,
     selectDownloadRoute,
     setMihomoManager,
     testNetworkRouteNow,
@@ -391,6 +391,15 @@ test('NetworkPolicy multiplexes per-route IN-USER proxy URLs, bypasses Iranian g
 
         const [nodeA, nodeB] = mgr.allNodes();
         assert.ok(nodeA && nodeB);
+
+        // A refresh queued behind a selection must read the new pointer.
+        const group = 'XRATU-OPENCODE';
+        const selection = mgr.selectGroupProxy(group, nodeB.id);
+        const refresh = mgr.selectGroupProxy(group, () => mgr.getStatus().opencodeNodeId ?? nodeA.id);
+        assert.deepEqual(await Promise.all([selection, refresh]), [true, true]);
+        assert.equal(ctrl.selected[group], nodeB.id);
+        assert.equal(mgr.getStatus().opencodeNodeId, nodeB.id);
+        await mgr.selectGroupProxy(group, nodeA.id);
 
         // Verify geo-block auto-rotation is ON by default and provider scopes default cleanly:
         // foreign -> fastest, Iranian -> auto (direct bypass), with independent saved choices.
@@ -2048,5 +2057,22 @@ test('Bundled Mihomo forwards simultaneous node-specific CONNECT requests to dif
         await mgr.shutdown();
         upstreams.forEach(server => server.close());
         await fs.rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('inherited model routes cannot fall back to direct when the built-in core fails', async () => {
+    applyNetworkConfig({ ...defaultNetworkConfig, proxyMode: 'builtin', builtin: {
+        ...defaultBuiltinProxyConfig, foreignThreadRoute: 'direct', opencodeFreeThreadRoute: 'opencode-smart',
+    } });
+    setMihomoManager({ isRunning: () => false, isBypassingVpnTunnel: () => false,
+        ensureCoreRunning: async () => false } as unknown as MihomoManager);
+    try {
+        const url = 'https://opencode.ai/zen/v1/chat/completions';
+        await assert.rejects(getProxyDispatcherForUrlAsync(url, 'inherit', { isOpenCode: true }), /could not start/);
+        assert.equal(await getProxyDispatcherForUrlAsync(url, 'inherit', { isOpenCode: false }), undefined);
+        assert.equal(await getProxyDispatcherForUrlAsync(url, 'direct'), undefined);
+    } finally {
+        setMihomoManager(null);
+        applyNetworkConfig(defaultNetworkConfig);
     }
 });

@@ -2,7 +2,7 @@ import { Archive, ChevronRight, Copy, FolderOpen, FolderPlus, GitBranch, ImagePl
 import { useEffect, useRef, useState } from 'react';
 import type { BridgeReply, Locale, ProjectedProject, ProjectPatch, Snapshot } from '../../desktop/shared/contracts';
 import { CLI_ENGINES } from '../../packages/engine/src/engines/cliEngines';
-import { useSharedCatalogCache, setSharedCatalog } from './modelCatalogClient';
+import { getCatalogGeneration, useSharedCatalogCache, setSharedCatalog } from './modelCatalogClient';
 import { strings } from '../../desktop/shared/strings';
 import { Dropdown } from './components/Dropdown';
 import { SettingsEmptyState, SettingsRow, SettingsSwitch } from './components/SettingsControls';
@@ -100,12 +100,13 @@ function ProjectDetail({ language, project: p, snapshot, onPick, onSnapshotChang
     const connections = snapshot.connections ?? [];
     useEffect(() => {
         if (!connection || cli || catalogs[connection]) return;
+        const generation = getCatalogGeneration(connection);
         let active = true;
         const selected = connections.find(c => c.id === connection);
         if (!selected) return;
         void window.workspace.inspectConnectionModels({ connectionId: connection, useSavedKey: !!selected.auth })
             .then(reply => {
-                if (active && reply.status === 'models') setSharedCatalog(connection, reply.catalog ?? reply.models.map(id => ({ id })));
+                if (active && generation === getCatalogGeneration(connection) && reply.status === 'models') setSharedCatalog(connection, reply.catalog ?? reply.models.map(id => ({ id })));
             }).catch(() => undefined);
         return () => { active = false; };
     }, [connection, cli, catalogs]);

@@ -859,9 +859,9 @@ test('a successful native probe cannot erase a model failure that arrived during
     const store = new ProxyReputationStore();
     const now = Date.now();
     store.markOpenCodeFailed('exit-race', 'relay.example.com', 'rate_limited', now + 60000, now + 2, 'big-pickle');
-    store.markOpenCodeClean('exit-race', 'relay.example.com', 10, now + 3, 'big-pickle', now);
+    assert.equal(store.markOpenCodeClean('exit-race', 'relay.example.com', 10, now + 3, 'big-pickle', now), false);
     assert.equal(store.getOpenCodeModelStatus('exit-race', 'big-pickle', now + 4).status, 'rate_limited');
-    store.markOpenCodeClean('exit-race', 'relay.example.com', 10, now + 5, 'big-pickle', now + 4);
+    assert.equal(store.markOpenCodeClean('exit-race', 'relay.example.com', 10, now + 5, 'big-pickle', now + 4), true);
     assert.equal(store.getOpenCodeModelStatus('exit-race', 'big-pickle', now + 6).status, 'clean');
 });
 
@@ -880,4 +880,17 @@ test('oversize v2rayN WAL cannot silently import stale main database rows', asyn
         await wal.close();
         assert.deepEqual(await readV2rayDatabase(file), []);
     } finally { await fs.rm(home, { recursive:true, force:true }); }
+});
+
+test('v2rayN HTTP preserves TLS and explicit port 80 through import', async () => {
+    const { v2rayProfiles } = await import('../out/network/v2rayN.js');
+    const [group] = v2rayProfiles([], [
+        { configType: 10, address: 'plain.example.net', port: 80 },
+        { configType: 10, address: 'tls.example.net', port: 8443, streamSecurity: 'tls' },
+    ]);
+    const { nodes } = parseSubscriptionPayload([...group.links,
+        'ss://' + Buffer.from('aes-256-gcm:secret').toString('base64') + '@relay.example.net:80#relay',
+    ].join('\n'));
+    assert.deepEqual(nodes.map(node => node.port), [80, 8443, 80]);
+    assert.equal(nodes[1].mihomo.tls, true);
 });

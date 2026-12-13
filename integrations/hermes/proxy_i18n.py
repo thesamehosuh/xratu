@@ -17,10 +17,11 @@ LABELS = {
     'catalog_warning': ('Catalog unavailable ({warning}); the saved model and custom entry remain available.', 'فهرست مدل ها در دسترس نیست ({warning}). مدل ذخیره شده و ورود مدل دلخواه در دسترسن.'),
     'setup_selected': ('Xratu selected: {chain}', 'انتخاب خراتو: {chain}'),
     'setup_cancelled': ('\nXratu setup cancelled; current selection kept.', '\nتنظیم خراتو لغو شد. انتخاب فعلی حفظ شد.'),
+    'setup_cleanup_failed': ('Model saved, but the previous login could not be disabled: {error}', 'مدل ذخیره شد ولی خروج از حساب قبلی انجام نشد: {error}'),
     'setup_failed': ('Xratu setup failed: {error}', 'تنظیم خراتو انجام نشد: {error}'),
     'pause_prefix': ('Xratu thread {sessionId} is waiting.', 'گفتگوی خراتو {sessionId} منتظره.'),
     'pause_approval': ('To approve this batch once, reply `xratu:approve {approvalId}`. To deny it, reply `xratu:deny {approvalId}`.', 'برای تایید این دسته فقط یک بار، بفرست `xratu:approve {approvalId}`. برای رد کردنش بفرست `xratu:deny {approvalId}`.'),
-    'pause_answer': ('Reply `xratu:answer {questionId} {{"question-id":["answer"]}}`.', 'بفرست `xratu:answer {questionId} {{"question-id":["answer"]}}`.'),
+    'pause_answer': ('Reply `xratu:answer {questionId} {{"question-id":["answer"]}}`. Replace question-id with the displayed question ID and answer with your response.', 'بفرست `xratu:answer {questionId} {{"question-id":["answer"]}}`. به جای question-id شناسه سوال و به جای answer جوابت رو بنویس.'),
     'pause_secret': ("Complete the secret request in Xratu's own interface. Credentials must not be sent in this conversation. Then reply `xratu:resume`. Reply `xratu:cancel` to stop the run.", 'اطلاعات محرمانه رو توی خود خراتو وارد کن. اون ها رو توی این گفتگو نفرست. بعد بفرست `xratu:resume`. برای توقف اجرا بفرست `xratu:cancel`.'),
 
     'status_on': ('Proxy on · {node}', 'پروکسی روشنه · {node}'),

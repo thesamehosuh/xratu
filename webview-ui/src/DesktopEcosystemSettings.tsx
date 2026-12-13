@@ -541,7 +541,9 @@ export function DesktopEcosystemSettings({
                                                                     disabled={Boolean(skill.error || skill.shadowed)}
                                                                     label={`$${skill.name}`}
                                                                     onChange={async (next) => {
+                                                                        const revision = skillsRevision.current;
                                                                         const res = await window.workspace.toggleSkill(skill.id, next, activeProject?.id).catch(() => undefined);
+                                                                        if (revision !== skillsRevision.current) return;
                                                                         if (res?.status === 'skillsState') setSkills(res.skills);
                                                                     }}
                                                                 />
@@ -553,8 +555,10 @@ export function DesktopEcosystemSettings({
                                                             <div className="desktop-eco-actions">
                                                                 <button className="settings-ghost-action" onClick={() => setRemoveSkill(undefined)}>{labels.cancel}</button>
                                                                 <button className="settings-ghost-action is-danger" onClick={async () => {
+                                                                    const revision = skillsRevision.current;
                                                                     setRemoveSkill(undefined);
                                                                     const res = await window.workspace.deleteSkill(skill.dirPath, activeProject?.id).catch(() => undefined);
+                                                                    if (revision !== skillsRevision.current) return;
                                                                     if (res?.status === 'skillsState') setSkills(res.skills);
                                                                     else setError(labels.invalidRequest);
                                                                 }}>{labels.deleteConnection}</button>

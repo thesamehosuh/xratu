@@ -911,9 +911,9 @@ export class ProjectStore {
                     existing?.scratch && (existing.path === legacyScratchDir || existing.path !== canonicalPath),
                 );
                 const scratchProject = existing
-                    ? { ...existing, path: canonicalPath, scratch: true }
+                    ? { ...existing, path: canonicalPath, scratch: true, archived: false }
                     : { id: randomUUID(), name: 'Scratch', path: canonicalPath, scratch: true };
-                if (scratchProject.id !== state.projects[0]?.id || !existing?.scratch || needsMigration) {
+                if (scratchProject.id !== state.projects[0]?.id || !existing?.scratch || existing.archived || needsMigration) {
                     state = {
                         ...state,
                         projects: [scratchProject, ...state.projects.filter((entry) => entry.id !== scratchProject.id)],

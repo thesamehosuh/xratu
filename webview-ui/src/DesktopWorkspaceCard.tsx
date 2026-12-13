@@ -186,7 +186,10 @@ export function DesktopWorkspaceCard({
                 if (wtRes.status === 'worktrees') setWorktrees(wtRes.worktrees);
                 setSection('none');
             } else if (res.status === 'error') {
-                setGitMessage(res.detail || labels[res.code]);
+                if (res.detailKey === 'worktreeSetupFailed') {
+                    onRefreshGit();
+                    setGitMessage([labels.worktreeSetupFailed, res.detail].join('\n'));
+                } else setGitMessage(res.detail || labels[res.code]);
             }
         } finally {
             setWtWorking(false);

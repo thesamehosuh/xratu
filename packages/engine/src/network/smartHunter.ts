@@ -545,10 +545,10 @@ export class ProxyReputationStore {
         now = Date.now(),
         model?: string | null,
         probeStartedAt?: number,
-    ): void {
+    ): boolean {
         const rec = this.get(nodeId, serverHost);
         const latest = model ? rec.opencodeModels?.[normalizeOpenCodeModelSlug(model)] : undefined;
-        if (probeStartedAt !== undefined && latest && latest.status !== 'clean' && (latest.lastTestedAt ?? 0) >= probeStartedAt) return;
+        if (probeStartedAt !== undefined && latest && latest.status !== 'clean' && (latest.lastTestedAt ?? 0) >= probeStartedAt) return false;
         rec.opencodeStatus = 'clean';
         delete rec.opencodeCooldownUntil;
         if (model) {
@@ -562,6 +562,7 @@ export class ProxyReputationStore {
         if (typeof latencyMs === 'number') rec.latencyMs = latencyMs;
         rec.lastTestedAt = now;
         rec.lastSuccessAt = now;
+        return true;
     }
 
     /** A shared ingress host is not evidence that two nodes share an exit or quota. */
@@ -821,7 +822,7 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
                 if (res.ok) {
                     winner = { node, latencyMs: res.latencyMs ?? opts.reputation.get(node.id, node.server).latencyMs };
                     if (opts.mode === 'opencode') {
-                        opts.reputation.markOpenCodeClean(node.id, node.server, winner.latencyMs, undefined, probeModel, probeStartedAt);
+                        if (!opts.reputation.markOpenCodeClean(node.id, node.server, winner.latencyMs, undefined, probeModel, probeStartedAt)) { winner = null; continue; }
                     } else if (typeof winner.latencyMs === 'number') {
                         opts.reputation.recordLatency(node.id, node.server, winner.latencyMs);
                     }

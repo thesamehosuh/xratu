@@ -67,6 +67,19 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn('connection_id',saved)
         self.assertNotIn('thinkingLevel',CLIENT.load_settings().options)
 
+    def test_cleanup_failure_keeps_saved_model_in_memory(self):
+        config = load_config()
+        with (patch.object(SETUP, 'inspect_server', return_value={'detail':'Connected'}),
+              patch.object(SETUP, 'catalog', side_effect=self.catalogs()),
+              patch.object(SETUP, 'choose', side_effect=['xratu','fixture-provider']),
+              patch.object(SETUP, 'prompt_model_selection', return_value='fixture-model'),
+              patch.object(SETUP, 'deactivate_provider', side_effect=OSError('cleanup')),
+              patch.object(SETUP, 'note_setup_failure') as failure):
+            PROFILE.model_setup_flow(config)
+        failure.assert_not_called()
+        self.assertEqual(config['model']['default'], 'fixture-model')
+        self.assertEqual(config['xratu'], read_user_config_raw()['xratu'])
+
     def test_cancelling_setup_keeps_the_existing_model_and_plugin_settings(self):
         original=get_config_path().read_bytes()
         with patch.object(SETUP,'inspect_server',return_value={'detail':'Connected'}), \

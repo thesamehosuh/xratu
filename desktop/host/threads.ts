@@ -357,6 +357,7 @@ interface ActiveTurn {
     mode: ExecutionMode;
     engineId: DesktopEngineId;
     externalOrigin?: boolean;
+    proxyRoute?: ProxyRouteSpec;
     handoffContext?: string;
     fallbackNotice?: string;
     nativeSessionId?: string;
@@ -901,11 +902,28 @@ export class Threads {
         }
     }
 
-    private async saveProjectWorktrees(projectId: string, map: Record<string, WorktreeBinding>): Promise<void> {
-        this.worktreesByProject.set(projectId, map);
-        const dir = path.join(this.directory, 'projects', projectId);
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        await writeFile(this.worktreeFile(projectId), JSON.stringify(map, null, 2), { mode: 0o600 });
+    private readonly worktreeWrites = new Map<string, Promise<void>>();
+
+    private async updateProjectWorktrees(projectId: string, update: (map: Record<string, WorktreeBinding>) => void) {
+        const previous = this.worktreeWrites.get(projectId) ?? Promise.resolve();
+        const write = previous.catch(() => undefined).then(async () => {
+            const map = { ...await this.loadProjectWorktrees(projectId) };
+            update(map);
+            const file = this.worktreeFile(projectId);
+            const temp = `${file}.${randomUUID()}.tmp`;
+            await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+            try {
+                await writeFile(temp, JSON.stringify(worktreeMapSchema.parse(map), null, 2), { mode: 0o600 });
+                await renameWithRetry(temp, file);
+                this.worktreesByProject.set(projectId, map);
+            } finally {
+                await rm(temp, { force: true }).catch(() => undefined);
+            }
+        });
+        this.worktreeWrites.set(projectId, write);
+        try { await write; } finally {
+            if (this.worktreeWrites.get(projectId) === write) this.worktreeWrites.delete(projectId);
+        }
     }
 
     private cachedWorktree(projectId: string, sessionId?: string | null): WorktreeBinding | undefined {
@@ -933,9 +951,7 @@ export class Threads {
     }
 
     async bindThreadWorktree(projectId: string, sessionId: string, worktreePath: string, branch: string): Promise<void> {
-        const map = await this.loadProjectWorktrees(projectId);
-        const next = { ...map, [sessionId]: { path: worktreePath, branch } };
-        await this.saveProjectWorktrees(projectId, next);
+        await this.updateProjectWorktrees(projectId, map => { map[sessionId] = { path: worktreePath, branch }; });
         // Retire any warm native CLI sessions previously bound to the old checkout.
         await this.cliSessions.invalidateThreadSessions(sessionId).catch(() => undefined);
         const live = this.active.get(sessionId);
@@ -950,21 +966,17 @@ export class Threads {
     }
 
     async unbindWorktree(projectId: string, worktreePath: string): Promise<void> {
-        const map = await this.loadProjectWorktrees(projectId);
         const target = path.resolve(worktreePath);
         let changed = false;
-        const next: Record<string, WorktreeBinding> = {};
-        for (const [sid, binding] of Object.entries(map)) {
-            if (path.resolve(binding.path) === target) {
-                changed = true;
-            } else {
-                next[sid] = binding;
+        await this.updateProjectWorktrees(projectId, map => {
+            for (const [sid, binding] of Object.entries(map)) {
+                if (path.resolve(binding.path) === target) {
+                    changed = true;
+                    delete map[sid];
+                }
             }
-        }
-        if (changed) {
-            await this.saveProjectWorktrees(projectId, next);
-            this.emit({ type: 'threadsChanged', projectId });
-        }
+        });
+        if (changed) this.emit({ type: 'threadsChanged', projectId });
     }
 
     isCheckoutBusy(cwd: string): boolean {
@@ -1062,6 +1074,27 @@ export class Threads {
             else delete meta.pendingQueued;
             return meta;
         }).catch(() => undefined);
+    }
+
+    async inheritedThreadRoute(
+        project: ProjectedProject, sessionId: string,
+        connection: (id?: string) => Promise<{ endpoint: string; model: string } | undefined>,
+    ): Promise<ProxyRouteSpec> {
+        const selection = (await this.loadProjectThreadMeta(project.id))[sessionId]?.composerModel;
+        const config = await this.getEngineConfig?.() ?? defaultEngineConfig;
+        const snap = selection ? undefined : await this.storeFor(project.id).load(sessionId);
+        const engineId = selection?.engineId ?? (snap?.uiHistory.length ? snap.engineSession?.engineId : undefined) ?? config.activeEngine;
+        if (engineId === 'claude') return 'direct';
+        const target = engineId === 'xratu' ? await connection(selection?.connectionId) : undefined;
+        const endpoint = target?.endpoint ?? '';
+        const model = selection?.model ?? target?.model ?? (engineId === 'opencode' ? config.cliModels?.opencode : undefined);
+        if (target) await this.catalogStore?.ensureLoaded();
+        const free = target && model ? this.resolveRuntimeModelMeta({
+            endpoint, model, prefs: await this.getDesktopPrefs?.() ?? defaultDesktopPrefs,
+        }).free : undefined;
+        return resolveScopedThreadRoute(endpoint, normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin), {
+            isOpenCode: isOpenCodeFreeModel({ engineId, model, endpoint, free, opencodeFreeOnly: config.opencodeFreeOnly }),
+        });
     }
 
     async setThreadProxyRoute(
@@ -1589,6 +1622,7 @@ export class Threads {
     async navigate(
         project: ProjectedProject,
         command: Exclude<ThreadNavigation, { type: 'searchThreads' }>,
+        preparedWorktree?: { worktreePath: string; branch: string },
     ): Promise<Reply | { sessionId: string } | { deletedSessionId: string; nextSessionId?: string }> {
         const workspace = project.path;
         const selected = project.sessionId;
@@ -1603,15 +1637,21 @@ export class Threads {
                     return { sessionId: selected };
                 }
             }
-            const created = await store.create(workspace, 'xratu');
-            if (command.select !== false && (project.defaultMode || project.modelOverride || project.defaultCli)) {
-                await this.updateThreadMeta(project.id, created.id, meta => ({
-                    ...meta,
-                    defaultMode: project.defaultMode ?? 'full',
-                    ...(project.modelOverride && { composerModel: { engineId: 'xratu', ...project.modelOverride } }),
-                    ...(project.defaultCli && { composerModel: project.defaultCli }),
-                }));
-            }
+            const created = await store.create(workspace, 'xratu', async id => {
+                if (preparedWorktree) {
+                    await this.updateProjectWorktrees(project.id, map => {
+                        map[id] = { path: preparedWorktree.worktreePath, branch: preparedWorktree.branch };
+                    });
+                }
+                if (command.select !== false && (project.defaultMode || project.modelOverride || project.defaultCli)) {
+                    await this.updateThreadMeta(project.id, id, meta => ({
+                        ...meta,
+                        defaultMode: project.defaultMode ?? 'full',
+                        ...(project.modelOverride && { composerModel: { engineId: 'xratu', ...project.modelOverride } }),
+                        ...(project.defaultCli && { composerModel: project.defaultCli }),
+                    }));
+                }
+            });
             this.emit({ type: 'threadsChanged', projectId: command.projectId });
             return { sessionId: created.id };
         }
@@ -2077,7 +2117,7 @@ export class Threads {
                 ...(runtimeMeta.contextWindow ? { contextWindow: runtimeMeta.contextWindow } : {}),
                 ...(runtimeMeta.maxOutputLimit ? { maxOutputLimit: runtimeMeta.maxOutputLimit } : {}),
                 fetch: modelTransport(target.endpoint, !!target.key, {
-                    routeResolver: () => this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                    routeResolver: () => this.active.get(sessionId)?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                 }),
             };
         };
@@ -2163,7 +2203,7 @@ export class Threads {
                 };
             },
             runNative: (assignment) => runNativeSubagent(assignment, this.directory, engineCfg,
-                this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                this.active.get(sessionId)?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                 assignment.source.worktreePath ?? opts.workspace,
                 this.resolveAntigravityAuth),
             onSessions: (sessions: ChildSession[]) => {
@@ -2310,7 +2350,7 @@ export class Threads {
                         sessionId,
                         callId: call.id,
                         readTracker: tracker,
-                        threadProxyRoute: this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                        threadProxyRoute: this.active.get(sessionId)?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                         allowBackground: false,
                         onOutput,
                         signal: childSignal,
@@ -3332,6 +3372,7 @@ export class Threads {
             mode: command.mode,
             engineId: activeEngine,
             ...(extra?.externalOrigin ? { externalOrigin: true } : {}),
+            ...(command.proxyRoute !== undefined ? { proxyRoute: command.proxyRoute } : {}),
             ...(command.fastMode !== undefined ? { fastMode: command.fastMode } : this.threadFastMode.has(accepted.sessionId) ? { fastMode: this.threadFastMode.get(accepted.sessionId) } : {}),
             ...(command.serviceTier ? { serviceTier: command.serviceTier } : this.threadServiceTier.has(accepted.sessionId) ? { serviceTier: this.threadServiceTier.get(accepted.sessionId) } : {}),
             ...(extra?.codexNativeReview ? { codexNativeReview: extra.codexNativeReview } : {}),
@@ -3384,41 +3425,41 @@ export class Threads {
         this.starting.set(accepted.sessionId, run);
         const cancelAdmission = () => run.abort.abort();
         extra?.admissionSignal?.addEventListener('abort', cancelAdmission, { once: true });
+        let prior: ThreadMetaEntry | undefined;
+        let admitted = false;
         try {
+            await this.updateThreadMeta(project.id, accepted.sessionId, meta => {
+                prior = { ...meta };
+                delete meta.settledAt;
+                if (extra?.externalOrigin) meta.externalOrigin = true;
+                else delete meta.externalOrigin;
+                return meta;
+            });
             const savedMeta = await store.save(accepted.sessionId, accepted);
             if (!savedMeta) return { status: 'error', code: 'storageUnavailable' };
+            admitted = true;
             accepted.title = savedMeta.meta.title;
             if (run.abort.signal.aborted) {
                 delete accepted.pendingTurn;
                 accepted.uiHistory.push({ id: command.runId, role: 'assistant', content: '', createdAt, status: 'stopped' });
                 await store.save(accepted.sessionId, accepted);
-                return this.projection(project.id, accepted);
-            }
-            await this.updateThreadMeta(project.id, accepted.sessionId, meta => {
-                if (extra?.externalOrigin) meta.externalOrigin = true;
-                else delete meta.externalOrigin;
-                if (command.proxyRoute !== undefined) {
-                    if (command.proxyRoute === 'inherit') delete meta.proxyRoute;
-                    else meta.proxyRoute = command.proxyRoute;
-                }
-                return meta;
-            });
-            if (this.cachedThreadMeta(project.id, accepted.sessionId)?.settledAt) {
-                await this.updateThreadMeta(project.id, accepted.sessionId, meta => {
-                    delete meta.settledAt;
-                    return meta;
-                }).catch(() => undefined);
-            }
-            if (run.abort.signal.aborted) {
-                delete accepted.pendingTurn;
-                accepted.uiHistory.push({ id: command.runId, role: 'assistant', content: '', createdAt, status: 'stopped' });
-                await store.save(accepted.sessionId, accepted);
+                this.emitThreadState(project.id, accepted);
+                this.emit({ type: 'threadsChanged', projectId: project.id });
                 return this.projection(project.id, accepted);
             }
             this.active.set(accepted.sessionId, run);
         } finally {
             extra?.admissionSignal?.removeEventListener('abort', cancelAdmission);
-            this.starting.delete(accepted.sessionId);
+            try {
+                if (!admitted && prior) {
+                    const previous = prior;
+                    await this.updateThreadMeta(project.id, accepted.sessionId, meta => ({
+                        ...meta, externalOrigin: previous.externalOrigin, settledAt: previous.settledAt,
+                    }));
+                }
+            } finally {
+                this.starting.delete(accepted.sessionId);
+            }
         }
         this.emitThreadState(project.id, accepted, run);
         this.emit({ type: 'threadsChanged', projectId: project.id });
@@ -5211,7 +5252,7 @@ export class Threads {
             try {
                 if (call.name === 'proxy_status') {
                     const st = mihomo?.getStatus();
-                    const threadRoute = this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                    const threadRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit';
                     if (!st) {
                         const netCfg = getActiveNetworkConfig();
                         return finishWithPostHook({
@@ -5451,7 +5492,7 @@ export class Threads {
             sessionId: run.snapshot.sessionId,
             callId: call.id,
             readTracker,
-            threadProxyRoute: this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit',
+            threadProxyRoute: run.proxyRoute ?? this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit',
             allowBackground: opts?.allowBackground ?? true,
             waitForBackground: wait => this.waitForWork(run, call.id, signal, wait),
             onFileRead: (rel) => {
@@ -5901,7 +5942,7 @@ export class Threads {
                         opencodeFreeOnly: engineCfg.opencodeFreeOnly,
                     });
                     const builtinPre = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
-                    const savedRoute = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                    const savedRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
                     const threadRoute = isOpenCodeFreeCliTurn && savedRoute === 'inherit' ? builtinPre.opencodeFreeThreadRoute : savedRoute;
                     const mihomoPre = isOpenCodeFreeCliTurn && isBuiltInProxyActive() ? getMihomoManager() : undefined;
                     signal.throwIfAborted();
@@ -5911,6 +5952,7 @@ export class Threads {
                         && !(cliId === 'claude' && threadRoute === 'inherit')) {
                         if (!manager || !await manager.ensureCoreRunning()) throw new Error('The selected built-in proxy route could not start');
                     }
+                    signal.throwIfAborted();
                     const cliEnv: NodeJS.ProcessEnv = {
                         ...buildProxyEnvForSubprocess(threadRoute, process.env, {
                             subsystem: 'threads',
@@ -5929,6 +5971,7 @@ export class Threads {
                     cliAttemptSignal = attemptAbort.signal;
                     const forwardOuterAbort = () => attemptAbort.abort();
                     signal.addEventListener('abort', forwardOuterAbort, { once: true });
+                    if (signal.aborted) forwardOuterAbort();
                     const interruptForSteer = () => {
                         if (!nativeTurnStarted || !run.nativeSessionId || runningCliTools.size || cliBridgeCalls || run.pendingApproval
                             || attemptAbort.signal.aborted || !run.queued.some(item => item.mode === 'steer')) return;
@@ -6782,7 +6825,7 @@ export class Threads {
                     let requestStartedAt = 0;
                     const transport = modelTransport(target.endpoint, !!target.key, {
                         routeResolver: () => {
-                            const route = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                            const route = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
                             const mgr = isOpenCodeFreeNativeTurn && isBuiltInProxyActive() ? getMihomoManager() : null;
                             attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, route,
                                 normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin)) : undefined;
@@ -6795,7 +6838,7 @@ export class Threads {
                             if (decision.effectiveRoute === 'direct') attemptedRoute = { nodeId: 'DIRECT', nodeName: 'Direct', effectiveRoute: 'direct' };
                             else {
                                 const mgr = decision.usingBuiltIn ? getMihomoManager() : null;
-                                const route = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                                const route = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
                                 attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, route,
                                     normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin)) : undefined;
                             }
@@ -6853,7 +6896,7 @@ export class Threads {
                             onRotatableFailure: async (err) => {
                                 const mihomo = getMihomoManager();
                                 if (!mihomo || !isBuiltInProxyActive()) return false;
-                                const threadRoute = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                                const threadRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
                                 const builtinCfg = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
 
                                 // 1. OpenCode Smart Exit-IP Rotation & reputation bookkeeping (strictly for OpenCode free models)
@@ -6920,7 +6963,9 @@ export class Threads {
                                             signal,
                                         });
                                         if (outcome.found && outcome.nodeId) {
-                                            if (threadRoute === 'inherit') {
+                                            if (run.proxyRoute !== undefined) {
+                                                run.proxyRoute = `node:${outcome.nodeId}`;
+                                            } else if (threadRoute === 'inherit') {
                                                 await mihomo.setProviderScopeRoute(isIranianDirectTarget(target.endpoint) ? 'iranian' : 'foreign', `node:${outcome.nodeId}`);
                                             } else {
                                                 await this.setThreadProxyRoute(project, snapshot.sessionId, `node:${outcome.nodeId}`);

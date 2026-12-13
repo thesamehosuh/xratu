@@ -2,6 +2,9 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { ModelCatalogItem } from '../../desktop/shared/model-connection';
 
 let cacheSnapshot: Record<string, ModelCatalogItem[]> = {};
+let globalGeneration = 0;
+const generations = new Map<string, number>();
+export function getCatalogGeneration(key: string) { return `${globalGeneration}:${generations.get(key) ?? 0}`; }
 const listeners = new Set<() => void>();
 let eventUnsubscribe: (() => void) | null = null;
 let subscriberCount = 0;
@@ -22,12 +25,12 @@ export function setSharedCatalog(key: string, items: ModelCatalogItem[]): void {
 
 export function invalidateSharedCatalog(key?: string): void {
     if (!key) {
-        if (Object.keys(cacheSnapshot).length === 0) return;
+        globalGeneration++;
         cacheSnapshot = {};
         emit();
         return;
     }
-    if (!Object.prototype.hasOwnProperty.call(cacheSnapshot, key)) return;
+    generations.set(key, (generations.get(key) ?? 0) + 1);
     const next = { ...cacheSnapshot };
     delete next[key];
     cacheSnapshot = next;

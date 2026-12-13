@@ -496,6 +496,7 @@ test('skills.sh preview binds a reviewed package to one project and verifies eve
     const content = '---\nname: demo\ndescription: >-\n  Verify the\n  application\n---\nUse the checklist.';
     const data = new Map([['SKILL.md', content], ['references/guide.md', 'original']]);
     let changed = false;
+    let executable = false;
     let link = false;
     globalThis.fetch = async (input, init) => {
         assert.equal(init?.redirect, 'error');
@@ -505,7 +506,7 @@ test('skills.sh preview binds a reviewed package to one project and verifies eve
         }
         if (url === 'https://api.github.com/repos/test/skills/git/trees/HEAD?recursive=1') {
             return Response.json({ truncated: false, tree: [...data].map(([file, text]) => ({
-                path: 'skills/demo/' + file, mode: link ? '120000' : '100644', type: 'blob', size: text.length,
+                path: 'skills/demo/' + file, mode: link ? '120000' : executable ? '100755' : '100644', type: 'blob', size: text.length,
                 sha: createHash('sha1').update(`blob ${text.length}\0${text}`).digest('hex'),
             })) });
         }
@@ -546,6 +547,19 @@ test('skills.sh preview binds a reviewed package to one project and verifies eve
     assert.deepEqual(await market.handle(await review(), workspace), { status: 'skillMarketError', reason: 'marketConflict' });
     const receipt = readMarketReceipt(installed.skill.dirPath)!;
     assert.equal(receipt.source, entry.source);
+    executable = true;
+    const modePreview = await market.handle(preview, workspace);
+    assert.ok(modePreview?.status === 'skillPreview');
+    assert.notEqual(modePreview.revision, receipt.revision);
+    const parent = path.dirname(installed.skill.dirPath);
+    assert.ok(!(await fs.readdir(parent)).some(name => name.startsWith('.install-')));
+    if (process.platform !== 'win32') {
+        const guide = path.join(installed.skill.dirPath, 'references/guide.md');
+        await fs.chmod(guide, 0o700);
+        assert.deepEqual(await market.handle({ ...await review(), replaceRevision: receipt.revision }, workspace),
+            { status: 'skillMarketError', reason: 'marketConflict' });
+        await fs.chmod(guide, 0o600);
+    }
     data.set('references/guide.md', 'updated');
     const update = { ...await review(), replaceRevision: receipt.revision };
     assert.equal(await market.handle(update, workspace), undefined);

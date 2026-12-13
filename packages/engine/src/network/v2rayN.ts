@@ -37,7 +37,7 @@ function shareLink(row: Row): string | undefined {
         const user = row.username || row.id || '';
         const password = row.password || row.security || '';
         const auth = user ? encodeURIComponent(user) + ':' + encodeURIComponent(password) + '@' : '';
-        return (type === 4 ? 'socks5' : 'http') + '://' + auth + host + name;
+        return (type === 4 ? 'socks5' : row.streamsecurity === 'tls' ? 'https' : 'http') + '://' + auth + host + name;
     }
     if (!secret) return;
     if (type === 1) {

@@ -660,7 +660,7 @@ export class LocalSessionStore {
             const cached = this.hermesClassification.get(item.id);
             if (cached?.updatedAt === item.updatedAt && !cached.hermes) continue;
             const old = await this.load(item.id);
-            if (old) this.hermesClassification.set(item.id, { updatedAt: item.updatedAt, hermes: old.uiHistory.some(hermesTurn) });
+            if (old && Array.isArray(old.uiHistory)) this.hermesClassification.set(item.id, { updatedAt: item.updatedAt, hermes: old.uiHistory.some(hermesTurn) });
             if (!old || !Array.isArray(old.uiHistory) || !old.uiHistory.some(hermesTurn)) continue;
             item.hermes = true;
             item.messageCount = visibleConversation(old.uiHistory).length;
@@ -702,12 +702,13 @@ export class LocalSessionStore {
         return all.find(meta => meta.workspace === workspaceRoot) ?? null;
     }
 
-    async create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity'): Promise<LocalSessionMeta> {
-        return this.enqueue(() => this._create(workspaceRoot, engineId));
+    async create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity', beforePublish?: (id: string) => Promise<void>): Promise<LocalSessionMeta> {
+        return this.enqueue(() => this._create(workspaceRoot, engineId, beforePublish));
     }
 
-    private async _create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity'): Promise<LocalSessionMeta> {
+    private async _create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity', beforePublish?: (id: string) => Promise<void>): Promise<LocalSessionMeta> {
         const id = randomUUID();
+        await beforePublish?.(id);
         const now = Date.now();
         const meta: LocalSessionMeta = { id, title: workspaceLabel(workspaceRoot), workspace: workspaceRoot, createdAt: now, updatedAt: now, engineId, messageCount: 0 };
         await this.writeMeta(meta, { model: null, summary: null, localHistory: [], uiHistory: [], engineSession: engineId ? { engineId, workspace: workspaceRoot } : undefined });

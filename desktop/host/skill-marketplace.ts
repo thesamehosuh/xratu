@@ -49,8 +49,8 @@ export function readMarketReceipt(dir: string) {
     } catch { return undefined; }
 }
 
-function revisionOf(files: { relative: string; sha: string }[]) {
-    const hashes = files.map(file => [file.relative, file.sha]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+function revisionOf(files: { relative: string; sha: string; mode?: string }[], withMode = true) {
+    const hashes = files.map(file => withMode ? [file.relative, file.sha, file.mode === '100755' ? 'x' : '-'] : [file.relative, file.sha]).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     return createHash('sha256').update(JSON.stringify(hashes)).digest('hex');
 }
 
@@ -63,7 +63,7 @@ function blobHash(bytes: Buffer) {
 function assertUnmodified(target: SafeDirectory, source: string, expected: string) {
     const receipt = marketReceipt.parse(JSON.parse(target.read(receiptFile, 1024).toString('utf8')));
     if (receipt.source !== source || receipt.revision !== expected) throw new MarketError('marketConflict');
-    const files: { relative: string; sha: string }[] = [];
+    const files: { relative: string; sha: string; mode: string }[] = [];
     let total = 0;
     function walk(dir: SafeDirectory, prefix: string) {
         const entries = dir.list();
@@ -78,12 +78,13 @@ function assertUnmodified(target: SafeDirectory, source: string, expected: strin
                 if (entry.type !== 'file' || files.length >= 2048) throw new MarketError('marketConflict');
                 const bytes = dir.read(entry.name, packageLimit - total);
                 total += bytes.length;
-                files.push({ relative, sha: blobHash(bytes) });
+                files.push({ relative, sha: blobHash(bytes), mode: entry.executable ? '100755' : '100644' });
             }
         }
     }
     walk(target, '');
-    if (revisionOf(files) !== expected) throw new MarketError('marketConflict');
+    if (revisionOf(files, false) !== (receipt.contentRevision ?? expected)
+        || (receipt.contentRevision && process.platform !== 'win32' && revisionOf(files) !== expected)) throw new MarketError('marketConflict');
 }
 
 async function download(url: string, limit: number, signal: AbortSignal): Promise<Buffer> {
@@ -164,7 +165,9 @@ async function prepare(source: string, skillId: string, projectId?: string) {
     for (const candidate of candidates) {
         if (!validMarketPath(candidate.path) || !/^100(644|755)$/.test(candidate.mode)
             || !candidate.size || candidate.size > MAX_RAW_FILE_BYTES) throw new MarketError('marketInvalid');
-        const content = (await blob(source, { ...candidate, relative: 'SKILL.md' }, signal)).toString('utf8');
+        let content: string;
+        try { content = new TextDecoder('utf-8', { fatal: true }).decode(await blob(source, { ...candidate, relative: 'SKILL.md' }, signal)); }
+        catch (error) { if (error instanceof MarketError) throw error; throw new MarketError('marketInvalid'); }
         const { name, description, body } = parseSkillMd(content);
         if (name !== skillId) continue;
         if (!NAME_RE.test(name) || name.length > MAX_NAME_CHARS || !validMarketPath(name)
@@ -206,11 +209,15 @@ async function install(manifest: Preview, scope: 'global' | 'project', root?: st
     if (isOfflineMode()) throw new MarketError('marketNetwork');
     try {
         if (scope === 'project' && (!root || await realpath(root) !== root)) throw new MarketError('marketStorage');
-        const pinned = SafeDirectory.pin(await realpath(scope === 'project' ? root! : home ?? os.homedir()));
+        const pinned = SafeDirectory.pin(scope === 'project' ? root! : await realpath(home ?? os.homedir()));
         const handles: SafeDirectory[] = [pinned];
         try {
             const xratu = pinned.child('.xratu', true); handles.push(xratu);
             const base = xratu.child('skills', true); handles.push(base);
+            if (replaceRevision) {
+                const target = base.child(manifest.name);
+                try { assertUnmodified(target, manifest.source, replaceRevision); } finally { target.close(); }
+            } else if (base.list().some(entry => entry.name === manifest.name)) throw new MarketError('marketConflict');
             const stageName = '.install-' + randomUUID();
             const stage = base.child(stageName, true); handles.push(stage);
             for (const [relative, bytes] of contents) {
@@ -222,7 +229,7 @@ async function install(manifest: Preview, scope: 'global' | 'project', root?: st
                     parent.write(parts.at(-1)!, bytes, manifest.files.find(file => file.relative === relative)?.mode === '100755');
                 } finally { for (const child of children.reverse()) child.close(); }
             }
-            stage.write(receiptFile, Buffer.from(JSON.stringify({ source: manifest.source, revision: manifest.revision })));
+            stage.write(receiptFile, Buffer.from(JSON.stringify({ source: manifest.source, revision: manifest.revision, contentRevision: revisionOf(manifest.files, false) })));
             if (replaceRevision) {
                 const target = base.child(manifest.name);
                 try { assertUnmodified(target, manifest.source, replaceRevision); } finally { target.close(); }

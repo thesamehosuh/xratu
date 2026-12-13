@@ -563,7 +563,9 @@ test('SDK + MCP: multi-turn wait() on same thread never returns stale Turn 1 rep
         assert.equal(planToken.status, 'apiTokenCreated');
         const planClient = await XratuClient.connect({ dataDir, token: planToken.token });
         const planRun = await planClient.threads.run({ projectId: project.id, prompt: 'Plan admission', mode: 'plan', proxyRoute: 'direct' });
-        assert.equal((await planRun.wait({ timeoutMs: 15_000 })).outcome, 'completed');
+        const planResult = await planRun.wait({ timeoutMs: 15_000 });
+        assert.equal(planResult.outcome, 'completed');
+        assert.equal((await client.threads.read(project.id, planResult.sessionId)).proxyRoute ?? 'inherit', 'inherit');
         step = 0;
 
         // Turn 1 via easy `ask()` helper.

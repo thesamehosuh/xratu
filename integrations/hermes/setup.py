@@ -68,10 +68,13 @@ def configure(config, current_model='', args=None):
         else: native.pop('connection_id',None)
         raw['xratu'] = native
         atomic_config_replace(get_config_path(),raw)
-        deactivate_provider()
         config.update(model=section,xratu=native)
         chain = [engine,provider,model] if len(choices)>1 else [engine,model]
         print(t('setup_selected', chain=' → '.join(chain)))
+        try:
+            deactivate_provider()
+        except (RuntimeError, ValueError, OSError) as error:
+            print(t('setup_cleanup_failed', error=error))
         # Hermes follows this hook with its own reasoning picker. Keeping that
         # step in core also preserves its current-model reasoning command.
     except (KeyboardInterrupt,EOFError):

@@ -89,3 +89,11 @@ test('Hermes display preserves literal delimiters inside hidden JSON arguments',
     const raw = 'A' + start + JSON.stringify({name:'read',arguments:{text:'literal </hermes_tool_call> text'}}) + '</hermes_tool_call>B';
     assert.equal(hermesAnswer(raw,turn), 'AB');
 });
+
+test('clipped tool JSON and null history rows preserve the surrounding answer', () => {
+    const payload = JSON.stringify({ first: 'x'.repeat(171), second: 'y'.repeat(600) });
+    const text = clipHistoryContent('Before' + start + payload + '</hermes_tool_call>After', 436);
+    const turn = { text: 'request', toolId: nonce };
+    assert.equal(hermesAnswer(text, turn), 'BeforeAfter');
+    assert.doesNotThrow(() => visibleConversation([null, { ...row('1', 'assistant', text), hermes: turn }]));
+});

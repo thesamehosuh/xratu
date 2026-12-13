@@ -7,7 +7,7 @@ import test from 'node:test';
 import {
     checkoutGitBranch,
     commitGitChanges,
-    createGitWorktree,
+    createGitWorktree, retryGitWorktreeSetup,
     detectProjectScripts,
     detectT3Scripts,
     getGitBranches,
@@ -114,6 +114,16 @@ test('git-ops: status, diff, stage, commit, branch checkout, worktree lifecycle 
         assert.equal(wt.branch, 'xratu/isolated-test');
         assert.ok(wt.setupOutput?.includes('wt-setup-ran'));
 
+        const failedSetup = await retryGitWorktreeSetup(repoDir, wt, { setupScripts: [
+            { id: 's1', name: 'setup', command: 'exit 1', icon: 'configure', runOnWorktreeCreate: true },
+        ] });
+        assert.ok(failedSetup.ok && failedSetup.setupFailed);
+        const resumed = await retryGitWorktreeSetup(repoDir, wt, { setupScripts: [
+            { id: 's1', name: 'setup', command: 'echo recovered', icon: 'configure', runOnWorktreeCreate: true },
+        ] });
+        assert.ok(resumed.ok && !resumed.setupFailed && resumed.setupOutput?.includes('recovered'));
+        assert.equal(resumed.worktreePath, wt.worktreePath);
+        assert.equal((await retryGitWorktreeSetup(repoDir, { ...wt, branch: 'other' }, {})).ok, false);
         const listed = await listGitWorktrees(repoDir);
         assert.equal(listed.length, 2);
         assert.equal(listed.filter((w) => w.isPrimary).length, 1);

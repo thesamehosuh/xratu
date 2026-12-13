@@ -418,12 +418,14 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         import threading
         module = importlib.import_module(PROFILE.__class__.__module__ + '.async_client')
         release = threading.Event()
-        entered = threading.Event()
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(module.ThreadPoolExecutor(max_workers=1))
+        entered = asyncio.Event()
         reaped = threading.Event()
         def generate():
             try:
-                entered.set()
-                release.wait(2)
+                loop.call_soon_threadsafe(entered.set)
+                release.wait(5)
                 yield 'done'
             finally:
                 reaped.set()
@@ -431,8 +433,8 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         call.ready(type('Pending', (), {'cancel': lambda self: release.set()})())
         stream = module.Stream(generate(), call)
         pending = asyncio.create_task(stream.__anext__())
-        await asyncio.to_thread(entered.wait, 1)
-        await stream.aclose()
+        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(stream.aclose(), 1)
         await pending
         self.assertTrue(reaped.is_set())
 

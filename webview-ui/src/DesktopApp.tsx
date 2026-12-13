@@ -369,7 +369,7 @@ function App() {
                 setError(response.code);
                 setToast({
                     id: crypto.randomUUID(),
-                    message: labels[response.code],
+                    message: response.detailKey === 'worktreeSetupFailed' ? labels.worktreeSetupFailed : labels[response.code],
                     tone: 'error',
                     ...(response.code === 'storageUnavailable' || response.code === 'serviceUnavailable'
                         ? { actionLabel: labels.tryAgain, onAction: () => void window.workspace.read().then((reply) => {
@@ -1417,7 +1417,7 @@ function App() {
                 refreshGit();
                 notify(res.branch, 'success');
             } else if (res?.status === 'error') {
-                notify(res.detail ?? labels[res.code], 'error');
+                notify(res.detailKey === 'worktreeSetupFailed' ? labels.worktreeSetupFailed : res.detail ?? labels[res.code], 'error');
             }
         },
         onOpenSettingsSection: (section) => setSettingsState({ section, returnToComposer: true }),
@@ -2219,7 +2219,7 @@ function App() {
                             setThreadChangeSeq((curr) => ({ ...curr, [selected.id]: (curr[selected.id] ?? 0) + 1 }));
                             refreshGit();
                         } else if (res.status === 'error') {
-                            notify(res.detail ?? labels[res.code], 'error');
+                            notify(res.detailKey === 'worktreeSetupFailed' ? labels.worktreeSetupFailed : res.detail ?? labels[res.code], 'error');
                         }
                     }).catch(() => notify(labels.serviceUnavailable, 'error'));
                 }}
