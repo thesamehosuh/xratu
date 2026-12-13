@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { watch } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -154,6 +155,55 @@ async function runCliProcess(
     });
 }
 
+test('background serve starts one profile server for concurrent launchers and reuses it', { skip: process.platform === 'win32' }, async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-background-'));
+    const cliEntry = path.resolve(process.cwd(), 'out/desktop/host/xratu-cli.cjs');
+    let pid: number | undefined;
+    try {
+        const replies = await Promise.all([0, 1].map(() => runCliProcess(cliEntry, [
+            'serve', '--background', '--json', '--data-dir', dataDir, '--port', '0',
+        ])));
+        for (const reply of replies) assert.equal(reply.code, 0, reply.stderr);
+        const first = JSON.parse(replies[0].stdout) as { pid: number; ready: boolean };
+        const second = JSON.parse(replies[1].stdout) as { pid: number; ready: boolean };
+        pid = first.pid;
+        assert.equal(first.ready, true);
+        assert.equal(second.pid, first.pid);
+        const client = await XratuClient.connect({ dataDir });
+        assert.equal((await client.health()).pid, first.pid);
+        assert.ok((await client.snapshot()).projects);
+    } finally {
+        const state = await discoverRuntimeState(dataDir);
+        pid ??= state?.pid;
+        if (pid) {
+            // On macOS directory notifications can coalesce or miss the unlink.
+            // Watch the lock inode and verify the actual postcondition even if
+            // the notification never arrives. Only ENOENT proves release.
+            const lock = path.join(dataDir, 'xratu-service.lock');
+            const watcher = watch(lock);
+            try {
+                const changed = new Promise<void>((resolve, reject) => {
+                    watcher.once('change', () => resolve());
+                    watcher.once('error', reject);
+                });
+                process.kill(pid, 'SIGTERM');
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    await Promise.race([changed, new Promise<void>(resolve => {
+                        timer = setTimeout(resolve, 10_000);
+                    })]);
+                } finally {
+                    clearTimeout(timer);
+                }
+                await assert.rejects(readFile(lock), { code: 'ENOENT' }, 'Background server did not release its profile');
+            } finally {
+                watcher.close();
+            }
+        }
+        await rm(dataDir, { recursive: true, force: true });
+    }
+});
+
 test('external API security: discovery, CSRF/Host, private search guard, scopes, plan allowlist, revocation, and profile lock', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'xratu-api-sec-'));
     // Nest dataDir INSIDE projectDir (mirrors Scratch = $HOME containing ~/.config/Xratu Desktop!)
@@ -173,7 +223,7 @@ test('external API security: discovery, CSRF/Host, private search guard, scopes,
         sseUrl: 'http://127.0.0.1:49999/v1/events',
         mcpUrl: 'http://127.0.0.1:49999/mcp',
         startedAt: new Date().toISOString(),
-        appVersion: '0.1.4',
+        appVersion: '0.1.5',
         capabilities: { browser: false, keyring: false },
     });
     assert.equal(await readRuntimeState(dataDir), undefined);
@@ -269,7 +319,7 @@ test('external API security: discovery, CSRF/Host, private search guard, scopes,
         const fakeServer = http.createServer((req, res) => {
             if (req.url === '/v1/health') {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, app: 'xratu-desktop', version: '0.1.4', pid: process.pid, headless: false, capabilities: { browser: false, keyring: false } }));
+                res.end(JSON.stringify({ ok: true, app: 'xratu-desktop', version: '0.1.5', pid: process.pid, headless: false, capabilities: { browser: false, keyring: false } }));
                 return;
             }
             res.writeHead(404);
@@ -511,10 +561,33 @@ test('SDK + MCP: multi-turn wait() on same thread never returns stale Turn 1 rep
         const client = await XratuClient.connect({ dataDir });
         const project = await client.projects.open(projectDir);
 
+        // External clients need independent threads, without selecting another
+        // window's composer or reusing its empty selected thread.
+        const selectedBefore = (await client.snapshot()).projects.find(p => p.id === project.id)?.sessionId;
+        const detached = await Promise.all([
+            client.threads.createDetached(project.id),
+            client.threads.createDetached(project.id),
+        ]);
+        assert.ok(detached[0].sessionId);
+        assert.ok(detached[1].sessionId);
+        assert.notEqual(detached[0].sessionId, detached[1].sessionId);
+        assert.equal((await client.snapshot()).projects.find(p => p.id === project.id)?.sessionId, selectedBefore);
+
+        const planToken = await core.handle({ type: 'createApiToken', label: 'Plan run regression', scopes: ['read', 'operate'], modeLimit: 'plan' });
+        assert.equal(planToken.status, 'apiTokenCreated');
+        const planClient = await XratuClient.connect({ dataDir, token: planToken.token });
+        const planRun = await planClient.threads.run({ projectId: project.id, prompt: 'Plan admission', mode: 'plan', proxyRoute: 'direct' });
+        const planResult = await planRun.wait({ timeoutMs: 15_000 });
+        assert.equal(planResult.outcome, 'completed');
+        assert.equal((await client.threads.read(project.id, planResult.sessionId)).proxyRoute ?? 'inherit', 'inherit');
+        step = 0;
+
         // Turn 1 via easy `ask()` helper.
         const turn1 = await client.ask('First turn', { projectId: project.id, mode: 'ask', timeoutMs: 15_000 });
         assert.equal(turn1.outcome, 'completed');
         assert.equal(turn1.text, 'Turn 1 reply');
+        assert.equal(turn1.thread.externalOrigin, true, 'all external transports retain their origin after completion');
+        assert.equal((await client.threads.read(project.id, turn1.sessionId)).externalOrigin, true);
 
         // Turn 2 on the SAME sessionId with 120ms model delay: must NOT return Turn 1's stale reply!
         const deltas2: string[] = [];
@@ -636,6 +709,17 @@ test('SDK + MCP: multi-turn wait() on same thread never returns stale Turn 1 rep
         assert.notEqual(lastMsg?.status, 'complete', 'Cancelled xratu_run_task turn must not finish as complete');
 
         await client.mcp.close();
+        // A subsequent native desktop turn takes notification ownership back.
+        const desktopRunId = randomUUID();
+        const desktopTurn = await core.handle({
+            type: 'startTurn', projectId: project.id, sessionId: turn1.sessionId,
+            runId: desktopRunId, endpoint: mockLlm.url, model: 'mock-coder',
+            engineId: 'xratu', mode: 'ask', prompt: 'Desktop takeover',
+        });
+        assert.equal(desktopTurn.status, 'thread');
+        if (desktopTurn.status === 'thread') assert.notEqual(desktopTurn.thread.externalOrigin, true);
+        assert.notEqual((await client.threads.read(project.id, turn1.sessionId)).externalOrigin, true);
+        await core.handle({ type: 'stopTurn', projectId: project.id, sessionId: turn1.sessionId, runId: desktopRunId });
     } finally {
         await core.shutdown();
         await mockLlm.close();
@@ -859,6 +943,22 @@ test('external API security regressions: mode ranking, live-run ceilings, proxy 
         assert.ok(!netStateBody.includes('topsecret'), 'getNetworkState must not leak proxy credentials');
         assert.ok(!netStateBody.includes('alice'), 'getNetworkState must not leak proxy username');
 
+        // Typed SDK proxy settings preserve credential redaction and the server's scope gates.
+        const readerProxy = new XratuClient(origin, readTok.token).proxy;
+        const operatorProxy = new XratuClient(origin, askTok.token).proxy;
+        const adminProxy = new XratuClient(origin, fullTok.token).proxy;
+        const settings = await readerProxy.getSettings();
+        assert.ok(!JSON.stringify(settings).includes('topsecret'));
+        assert.ok(Array.isArray(await readerProxy.listNodes()));
+        await assert.rejects(() => operatorProxy.selectDefaultNode(null),
+            (err: unknown) => err instanceof XratuApiError && err.code === 'insufficient_scope');
+        await assert.rejects(() => readerProxy.setThreadRoute(randomUUID(), randomUUID(), 'direct'),
+            (err: unknown) => err instanceof XratuApiError && err.code === 'insufficient_scope');
+        await assert.rejects(() => operatorProxy.saveSettings(settings),
+            (err: unknown) => err instanceof XratuApiError && err.code === 'insufficient_scope');
+        const savedSettings = await adminProxy.saveSettings(settings);
+        assert.ok(!JSON.stringify(savedSettings.network).includes('topsecret'));
+
         // 3. Malformed JSON-RPC envelopes to /mcp return HTTP 400 / -32600 (never 500)
         for (const payload of ['null', '123', '[]', '{}', JSON.stringify({ jsonrpc: '1.0', method: 'ping', id: 1 }), JSON.stringify({ jsonrpc: '2.0', method: 42, id: 1 }), JSON.stringify({ jsonrpc: '2.0', method: 'ping', id: { bad: true } })]) {
             const badMcp: Response = await fetch(`${origin}/mcp`, {
@@ -974,6 +1074,9 @@ test('external API security regressions: mode ranking, live-run ceilings, proxy 
                         status: 'thread',
                         thread: { projectId, sessionId, messages: [], run: { id: 'live', text: '', stopping: false, filesRead: [], mode: 'ask', engineId: 'xratu', createdAt: 1 } },
                     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+                }
+                if (body.type === 'proxySetThreadRoute') {
+                    return Response.json({ status: 'thread', thread: { projectId, sessionId, messages: [], proxyRoute: 'direct' } });
                 }
                 return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
             },
@@ -1274,4 +1377,41 @@ test('MCP-SYNC-1 & WIN-CLI-1: external mutations broadcast snapshotChanged and `
         await core.shutdown();
         await rm(tmp, { recursive: true, force: true });
     }
+});
+
+test('HTTP disconnection aborts admission before a delayed command can activate', async t => {
+    const { ExternalApiServer } = await import('../host/external-api-server');
+    const { defaultExternalApiConfig } = await import('../shared/api-contracts');
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-disconnect-'));
+    const entered = Promise.withResolvers<AbortSignal>();
+    const cancelled = Promise.withResolvers<void>();
+    const server = new ExternalApiServer({
+        dataDir, headless: true,
+        async handle(_command, _external, signal) {
+            assert.ok(signal);
+            entered.resolve(signal);
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            cancelled.resolve();
+            return { status: 'error', code: 'invalidRequest' };
+        },
+        subscribeEvents: () => () => undefined,
+        getCurrentEventSeq: () => 0,
+        getCapabilities: () => ({ browser: false, keyring: false }),
+    }, { ...defaultExternalApiConfig, enabled: true, port: 0, allowLocalAutoAuth: true });
+    t.after(async () => { await server.stop(); await rm(dataDir, { recursive: true, force: true }); });
+    await server.start();
+    const state = await discoverRuntimeState(dataDir);
+    assert.ok(state);
+    const secret = (await readFile(path.join(dataDir, 'local-api-secret'), 'utf8')).trim();
+    const abort = new AbortController();
+    const response = fetch(state.rpcUrl, { method: 'POST', signal: abort.signal,
+        headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'read' }) });
+    const rejected = assert.rejects(response);
+    const signal = await entered.promise;
+    abort.abort();
+    await rejected;
+    await Promise.race([cancelled.promise, new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('Admission did not cancel')), 3000); timer.unref();
+    })]);
+    assert.equal(signal.aborted, true);
 });

@@ -1,0 +1,6 @@
+name: xratu
+kind: model-provider
+version: 0.1.2
+description: Xratu Desktop or xratu serve as a Hermes agent provider
+author: Xratu
+license: Apache-2.0

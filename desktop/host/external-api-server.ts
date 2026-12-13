@@ -191,6 +191,10 @@ const COMMAND_SCOPE_MAP: Record<Command['type'], ApiScope> = {
     saveMcpServers: 'admin',
     restartMcpServer: 'admin',
     toggleSkill: 'admin',
+    updateProject: 'admin',
+    browseSkills: 'admin',
+    previewSkill: 'admin',
+    installSkill: 'admin',
     createSkill: 'admin',
     saveSkill: 'admin',
     deleteSkill: 'admin',
@@ -260,7 +264,8 @@ function isAllowedUnderPlanMode(cmd: Command): boolean {
 export interface ExternalApiServerHost {
     readonly dataDir: string;
     readonly headless?: boolean;
-    handle(command: Command, external?: ExternalCallContext): Promise<Reply>;
+    readonly nativeHostPid?: number;
+    handle(command: Command, external?: ExternalCallContext, signal?: AbortSignal): Promise<Reply>;
     subscribeEvents(listener: (event: ServiceEvent) => void): () => void;
     getCurrentEventSeq(): number;
     getCapabilities(): ExternalApiCapabilities;
@@ -618,7 +623,9 @@ export class ExternalApiServer {
                 version: APP_VERSION,
                 pid: process.pid,
                 headless: Boolean(this.host.headless),
+                ...(this.host.nativeHostPid ? { nativeHostPid: this.host.nativeHostPid } : {}),
                 currentSeq: this.host.getCurrentEventSeq(),
+                apiFeatures: ['detachedThreads'],
                 capabilities: this.host.getCapabilities(),
             });
             return;
@@ -821,7 +828,7 @@ export class ExternalApiServer {
                 return;
             }
             let cmd: Command = parsed.data;
-            if (BLOCKED_EXTERNAL_RPC_COMMANDS.has(cmd.type)) {
+            if (BLOCKED_EXTERNAL_RPC_COMMANDS.has(cmd.type) || (cmd.type === 'proxyScanExternalClients' && cmd.clientFolder)) {
                 sendJson(res, 403, {
                     error: 'command_not_allowed',
                     message: `Command "${cmd.type}" is not permitted over external HTTP RPC.`,
@@ -1012,11 +1019,17 @@ export class ExternalApiServer {
             }
 
             const seqBefore = this.host.getCurrentEventSeq();
-            const reply = await this.host.handle(cmd, {
+            const admission = new AbortController();
+            const disconnected = () => { if (!res.writableEnded) admission.abort(); };
+            res.once('close', disconnected);
+            if (res.destroyed) admission.abort();
+            let reply: Reply;
+            try { reply = await this.host.handle(cmd, {
                 callerId: activeCaller.id,
                 scopes: activeCaller.scopes,
                 modeLimit: effectiveLimit,
-            });
+            }, admission.signal); } finally { res.removeListener('close', disconnected); }
+            if (res.destroyed) return;
             sendJson(res, 200, reply, {
                 'X-Xratu-Event-Seq': String(this.host.getCurrentEventSeq()),
                 'X-Xratu-Event-Seq-Before': String(seqBefore),

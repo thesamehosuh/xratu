@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77,<85"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xratu-hermes"
+version = "@VERSION@"
+description = "Xratu model providers and per-chat proxy controls for Hermes"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+
+# Hermes owns the directory plugin's commands and discovers the provider
+# separately, including during `hermes model` before it loads any commands.
+[project.entry-points."hermes_agent.plugins"]
+xratu = "xratu_hermes"
+
+[tool.setuptools]
+packages = ["xratu_hermes"]
+
+[tool.setuptools.package-data]
+xratu_hermes = ["dist/bridge.cjs"]

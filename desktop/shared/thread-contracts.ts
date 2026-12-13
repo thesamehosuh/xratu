@@ -199,6 +199,11 @@ export type DesktopBackgroundJobView = z.infer<typeof backgroundJobView>;
 
 const filesRead = z.array(z.string().max(4096)).max(64);
 export const threadMessage = z.strictObject({
+    hermes: z.strictObject({
+        text: z.string().max(promptLimit),
+        toolId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+        review: z.boolean().optional(),
+    }).optional(),
     id,
     role: z.enum(['user', 'assistant']),
     content: z.string().max(outputLimit),
@@ -276,11 +281,13 @@ export const threadLimitRecovery = z.strictObject({
 export type ThreadLimitRecovery = z.infer<typeof threadLimitRecovery>;
 
 export const threadSnapshot = z.strictObject({
+    externalOrigin: z.boolean().optional(),
     projectId: id,
     sessionId: id.nullable(),
     title: z.string().max(128).nullable().optional(),
     model: z.string().max(256).nullable(),
     engineId: desktopEngineId.optional(),
+    defaultMode: turnMode.optional(),
     composerModel: composerModelSelection.optional(),
     messages: z.array(threadMessage).max(40),
     run: activeRunSnapshot.nullable(),
@@ -307,6 +314,7 @@ export type ThreadSnapshot = z.infer<typeof threadSnapshot>;
 
 export const threadPageSize = 40;
 export const threadSummary = z.strictObject({
+    hermes: z.boolean().optional(),
     id,
     projectId: id.optional(),
     title: z.string().max(128),
@@ -337,6 +345,7 @@ export const threadSummary = z.strictObject({
 export type ThreadSummary = z.infer<typeof threadSummary>;
 
 export const pendingAttentionItem = z.strictObject({
+    externalOrigin: z.boolean().optional(),
     projectId: id,
     projectName: z.string().min(1).max(512),
     sessionId: id,
@@ -354,10 +363,10 @@ export const pendingAttentionItem = z.strictObject({
 });
 export type PendingAttentionItem = z.infer<typeof pendingAttentionItem>;
 
-export const listThreads = z.strictObject({ type: z.literal('listThreads'), projectId: id, offset: z.int().min(0) });
+export const listThreads = z.strictObject({ snapshotId: id.optional(), type: z.literal('listThreads'), projectId: id, offset: z.int().min(0) });
 export const selectThread = z.strictObject({ type: z.literal('selectThread'), projectId: id, sessionId: id });
 export const markThreadRead = z.strictObject({ type: z.literal('markThreadRead'), projectId: id, sessionId: id });
-export const newThread = z.strictObject({ type: z.literal('newThread'), projectId: id });
+export const newThread = z.strictObject({ type: z.literal('newThread'), projectId: id, select: z.boolean().optional() });
 export const renameThread = z.strictObject({
     type: z.literal('renameThread'),
     projectId: id,
@@ -379,6 +388,7 @@ export type ThreadNavigation = z.infer<typeof threadNavigation>;
 
 export const threadPage = z.strictObject({
     status: z.literal('threads'),
+    snapshotId: id.optional(),
     projectId: id.optional(),
     selected: id.nullable(),
     active: id.nullable(),
@@ -402,6 +412,7 @@ export const setComposerModel = z.strictObject({
     selection: composerModelSelection,
 });
 export const startTurn = z.strictObject({
+    proxyRoute: proxyRouteSpecSchema.optional(),
     endpoint: localEndpoint,
     model: modelName,
     connectionId: connectionId.optional(),
@@ -640,6 +651,7 @@ export const serviceEvent = z.discriminatedUnion('type', [
     }),
     z.strictObject({
         type: z.literal('childSessionsChanged'),
+        externalOrigin: z.boolean().optional(),
         seq: eventSeq,
         projectId: id,
         sessionId: id,

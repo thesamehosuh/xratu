@@ -34,7 +34,6 @@ export const BUILTIN_SKILL_PREFIX = 'builtin://';
 const bundledSkillsRoot = path.join(__dirname, 'bundled-skills');
 
 export const SKILL_FILE = 'SKILL.md';
-export const MAX_SKILLS = 50;
 export const MAX_BODY_CHARS = 32_000;
 export const MAX_NAME_CHARS = 64;
 export const MAX_DESCRIPTION_CHARS = 1024;
@@ -116,11 +115,19 @@ export function parseSkillMd(raw: string): ParsedSkillMd {
         return { body: text.trim() };
     }
     const parsed: ParsedSkillMd = { body: lines.slice(end + 1).join('\n').trim() };
-    for (const line of lines.slice(1, end)) {
+    for (let index = 1; index < end; index++) {
+        const line = lines[index];
         const m = /^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line);
         if (!m) continue;
         const key = m[1];
         let value = m[2].trim();
+        if (key === 'description' && /^[>|][-+]?$/.test(value)) {
+            const description: string[] = [];
+            while (index + 1 < end && /^(?:\s|$)/.test(lines[index + 1])) {
+                description.push(lines[++index].trim());
+            }
+            value = description.join(' ').trim();
+        }
         if (value.length >= 2
             && ((value.startsWith('"') && value.endsWith('"'))
                 || (value.startsWith("'") && value.endsWith("'")))) {
@@ -275,8 +282,7 @@ export function discoverSkills(opts?: SkillDiscoveryOptions): DiscoveredSkill[] 
         ...Array.from(found.values()).sort((a, b) => a.name.localeCompare(b.name)),
         ...shadowed,
     ];
-    const bundledNames = new Set(skills.filter((s) => s.source === 'builtin').map((s) => s.name));
-    return skills.filter((s, index) => index < MAX_SKILLS || bundledNames.has(s.name));
+    return skills;
 }
 
 export function listableSkills(
@@ -477,24 +483,11 @@ export async function isKnownSkillsPath(
     return (await resolveContainedSkillsDir(targetDir, opts)) !== null;
 }
 
-/** Create a new skill scaffold (`SKILL.md`) in `.xratu/skills/<name>` (project)
- *  or `~/.xratu/skills/<name>` (global). Exclusive-create: refuses overwriting an existing skill. */
-export async function createSkillScaffold(opts: {
-    name: string;
-    description: string;
-    body?: string;
+export async function writableSkillRoot(opts: {
     scope: 'project' | 'global';
     workspaceRoot?: string;
     homedir?: string;
-}): Promise<{ dirPath: string; filePath: string }> {
-    const cleanName = opts.name.trim().toLowerCase();
-    if (!NAME_RE.test(cleanName) || cleanName.length > MAX_NAME_CHARS) {
-        throw new Error('Skill name must be lowercase alphanumeric with single hyphens.');
-    }
-    const cleanDesc = opts.description.replace(/[\r\n]+/g, ' ').trim().slice(0, MAX_DESCRIPTION_CHARS);
-    if (!cleanDesc) {
-        throw new Error('Skill description is required.');
-    }
+}): Promise<string> {
     const rawAllowedRoot = opts.scope === 'project'
         ? (opts.workspaceRoot ?? null)
         : (opts.homedir ?? os.homedir());
@@ -524,6 +517,28 @@ export async function createSkillScaffold(opts: {
     if (!isStrictlyWithin(allowedRoot, realBaseRoot)) {
         throw new Error('Refusing to create skill outside the allowed root.');
     }
+    return realBaseRoot;
+}
+
+/** Create a new skill scaffold (`SKILL.md`) in `.xratu/skills/<name>` (project)
+ *  or `~/.xratu/skills/<name>` (global). Exclusive-create: refuses overwriting an existing skill. */
+export async function createSkillScaffold(opts: {
+    name: string;
+    description: string;
+    body?: string;
+    scope: 'project' | 'global';
+    workspaceRoot?: string;
+    homedir?: string;
+}): Promise<{ dirPath: string; filePath: string }> {
+    const cleanName = opts.name.trim().toLowerCase();
+    if (!NAME_RE.test(cleanName) || cleanName.length > MAX_NAME_CHARS) {
+        throw new Error('Skill name must be lowercase alphanumeric with single hyphens.');
+    }
+    const cleanDesc = opts.description.replace(/[\r\n]+/g, ' ').trim().slice(0, MAX_DESCRIPTION_CHARS);
+    if (!cleanDesc) {
+        throw new Error('Skill description is required.');
+    }
+    const realBaseRoot = await writableSkillRoot(opts);
     const skillDir = path.join(realBaseRoot, cleanName);
     await mkdir(skillDir);
     const body = (opts.body ?? '').trim() || `# ${cleanName}\n\nDescribe the workflow, checks, and constraints this skill should follow.\n`;
@@ -551,7 +566,8 @@ export async function saveSkillContent(
     }
     const tempPath = path.join(realDir, `.${SKILL_FILE}-${crypto.randomUUID()}.tmp`);
     try {
-        await writeFile(tempPath, rawContent.slice(0, MAX_RAW_FILE_BYTES), { encoding: 'utf8', flag: 'wx' });
+        if (Buffer.byteLength(rawContent, 'utf8') > MAX_RAW_FILE_BYTES) throw new Error('Skill exceeds UTF-8 byte limit');
+        await writeFile(tempPath, rawContent, { encoding: 'utf8', flag: 'wx' });
         await rename(tempPath, filePath);
     } catch (err) {
         await rm(tempPath, { force: true }).catch(() => undefined);

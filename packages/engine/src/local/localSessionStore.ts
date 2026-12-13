@@ -1,3 +1,4 @@
+import { hermesTurn, legacyHermesTitle, visibleConversation } from './hermesTranscript';
 import {removeChildFamily, removeParentAndChildFamilies} from '../sessions/ownership';
 import { readResearchEvidence } from '../web/types';
 import { boundSubagentEvents, readSubagentTrace } from '../subagentObservation';
@@ -97,6 +98,7 @@ function readEngineSession(raw: unknown): EngineSessionRef | undefined {
 
 /** Slim list entry for the session picker: metadata only, never transcripts. */
 export interface LocalSessionMeta {
+    hermes?: boolean;
     engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity';
     model?: string | null;
     enginesUsed?: NonNullable<LocalSessionMeta['engineId']>[];
@@ -112,7 +114,7 @@ export interface LocalSessionMeta {
     messageCount?: number;
 }
 
-export function transcriptMetadata(uiHistory: LocalSessionSnapshot['uiHistory']): Pick<LocalSessionMeta, 'enginesUsed' | 'lastAssistantStatus' | 'messageCount'> {
+export function transcriptMetadata(uiHistory: LocalSessionSnapshot['uiHistory']): Pick<LocalSessionMeta, 'hermes' | 'enginesUsed' | 'lastAssistantStatus' | 'messageCount'> {
     const messages = Array.isArray(uiHistory) ? uiHistory : [];
     const engines = new Set<NonNullable<LocalSessionMeta['engineId']>>();
     let lastAssistantStatus: LocalSessionMeta['lastAssistantStatus'];
@@ -128,7 +130,11 @@ export function transcriptMetadata(uiHistory: LocalSessionSnapshot['uiHistory'])
             lastAssistantStatus = status;
         }
     }
-    return { enginesUsed: [...engines], lastAssistantStatus, messageCount: messages.length };
+    const hermes = messages.some(hermesTurn);
+    return {
+        hermes, enginesUsed: [...engines], lastAssistantStatus,
+        messageCount: hermes ? visibleConversation(messages).length : messages.length,
+    };
 }
 
 /** Cap on the transcript text scanned per session during a search. */
@@ -148,7 +154,7 @@ const SEARCH_TEXT_FIELDS = ['text', 'output', 'content', 'value'];
 function transcriptMatches(uiHistory: unknown, needle: string): boolean {
     if (!Array.isArray(uiHistory) || !uiHistory.length) return false;
     let scanned = 0;
-    for (const event of uiHistory) {
+    for (const event of visibleConversation(uiHistory)) {
         if (!event || typeof event !== 'object') continue;
         const record = event as Record<string, unknown>;
         for (const field of SEARCH_TEXT_FIELDS) {
@@ -256,6 +262,9 @@ export function resolveSessionTitle(
 ): string | null {
     if (!title) return null;
     if (renamed) return title;
+    if (uiHistory && legacyHermesTitle(title) && uiHistory.some(hermesTurn)) {
+        return deriveTitle(firstUserText(uiHistory) || 'Hermes', workspace ?? '');
+    }
     const ws = workspace ?? 'default';
     // Guard on a NON-null first message: with no user turn, deriveTitle
     // itself falls back to the workspace label and the derived-match below
@@ -486,6 +495,8 @@ function sanitizePendingTurn(pt: LocalPendingTurn, contentCap: number = MAX_STOR
 function firstUserText(uiHistory: any[]): string | null {
     for (const m of uiHistory) {
         if (m?.role !== 'user') continue;
+        const turn = hermesTurn(m);
+        if (turn) return turn.text || 'Hermes';
         // The host persists uiHistory user rows with `content` (the webview
         // HistoryMessage shape); older paths and tests use `text`. Read both.
         if (typeof m.text === 'string' && m.text.trim()) return m.text;
@@ -504,6 +515,7 @@ function firstUserText(uiHistory: any[]): string | null {
  */
 export class LocalSessionStore {
     private readonly rootDir: string;
+    private readonly hermesClassification = new Map<string, { updatedAt: number; hermes: boolean }>();
     private readonly legacyPath: string;
     /** Promise-chain mutex: every mutating operation runs serialized.
      *  Two concurrent saves share ONE snapshot.json.tmp path, so an
@@ -571,7 +583,7 @@ export class LocalSessionStore {
                 const parsed = JSON.parse(raw);
                 index[entry.name] = {
                     id: entry.name,
-                    title: parsed?.title || deriveTitle(firstUserText(parsed?.uiHistory ?? []), parsed?.workspace || 'default'),
+                    title: resolveSessionTitle(parsed?.title, parsed?.renamed, parsed?.workspace, parsed?.uiHistory) || deriveTitle(firstUserText(parsed?.uiHistory ?? []), parsed?.workspace || 'default'),
                     workspace: parsed?.workspace || 'default',
                     createdAt: parsed?.createdAt ?? Date.now(),
                     updatedAt: parsed?.updatedAt ?? Date.now(),
@@ -640,8 +652,21 @@ export class LocalSessionStore {
     async list(workspaceRoot?: string): Promise<LocalSessionMeta[]> {
         const index = Object.values(await this.readIndex());
         index.sort((a, b) => b.updatedAt - a.updatedAt);
-        if (workspaceRoot == null) return index;
-        return index.filter((m) => m.workspace === workspaceRoot);
+        const items = workspaceRoot == null ? index : index.filter((m) => m.workspace === workspaceRoot);
+        // Pre-integration indices have no origin field. Inspect only candidates,
+        // without rewriting a user's saved conversations or custom titles.
+        for (const item of items) {
+            if (item.hermes !== undefined || (!item.renamed && !legacyHermesTitle(item.title))) continue;
+            const cached = this.hermesClassification.get(item.id);
+            if (cached?.updatedAt === item.updatedAt && !cached.hermes) continue;
+            const old = await this.load(item.id);
+            if (old && Array.isArray(old.uiHistory)) this.hermesClassification.set(item.id, { updatedAt: item.updatedAt, hermes: old.uiHistory.some(hermesTurn) });
+            if (!old || !Array.isArray(old.uiHistory) || !old.uiHistory.some(hermesTurn)) continue;
+            item.hermes = true;
+            item.messageCount = visibleConversation(old.uiHistory).length;
+            if (!item.renamed) item.title = deriveTitle(firstUserText(old.uiHistory) || 'Hermes', item.workspace);
+        }
+        return items;
     }
 
     /**
@@ -677,12 +702,13 @@ export class LocalSessionStore {
         return all.find(meta => meta.workspace === workspaceRoot) ?? null;
     }
 
-    async create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity'): Promise<LocalSessionMeta> {
-        return this.enqueue(() => this._create(workspaceRoot, engineId));
+    async create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity', beforePublish?: (id: string) => Promise<void>): Promise<LocalSessionMeta> {
+        return this.enqueue(() => this._create(workspaceRoot, engineId, beforePublish));
     }
 
-    private async _create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity'): Promise<LocalSessionMeta> {
+    private async _create(workspaceRoot: string, engineId?: 'xratu' | 'opencode' | 'claude' | 'codex' | 'antigravity', beforePublish?: (id: string) => Promise<void>): Promise<LocalSessionMeta> {
         const id = randomUUID();
+        await beforePublish?.(id);
         const now = Date.now();
         const meta: LocalSessionMeta = { id, title: workspaceLabel(workspaceRoot), workspace: workspaceRoot, createdAt: now, updatedAt: now, engineId, messageCount: 0 };
         await this.writeMeta(meta, { model: null, summary: null, localHistory: [], uiHistory: [], engineSession: engineId ? { engineId, workspace: workspaceRoot } : undefined });

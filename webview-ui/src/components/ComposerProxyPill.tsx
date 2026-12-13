@@ -13,13 +13,12 @@ import {
     resolveClaudeSafeProxyRoute,
     type BuiltInProxyStatus,
     type NetworkConfig,
-    type ProxyNodeView,
     type ProxyProviderScope,
     type ProxyRouteSpec,
 } from '../../../desktop/shared/network';
 import { strings } from '../../../desktop/shared/strings';
 import { normalizeOpenCodeModelSlug } from '../../../packages/engine/src/network/smartHunter';
-import { SettingsSwitch } from './SettingsControls';
+import { useProxyNodes } from '../useProxyNodes';
 
 export interface ComposerProxyPillProps {
     language: Locale;
@@ -79,8 +78,9 @@ export function ComposerProxyPill({
     const [search, setSearch] = useState('');
     const [smartFilter, setSmartFilter] = useState<SmartPoolFilter>('all');
     const [busy, setBusy] = useState(false);
+    const [testing, setTesting] = useState(false);
     const [hunting, setHunting] = useState(false);
-    const [togglingSmart, setTogglingSmart] = useState(false);
+    const [error, setError] = useState('');
     const [popLayout, setPopLayout] = useState<{
         left: number;
         bottom?: number;
@@ -93,15 +93,18 @@ export function ComposerProxyPill({
     const wrapRef = useRef<HTMLDivElement>(null);
     const popRef = useRef<HTMLDivElement>(null);
 
-    const enabledNodes = useMemo(
-        () => (proxyStatus?.nodes ?? []).filter((n) => n.enabled),
-        [proxyStatus?.nodes],
-    );
+    const probeModelSlug = isOpenCodeFree ? normalizeOpenCodeModelSlug(activeModel) : null;
+    const nodes = useProxyNodes(proxyStatus?.nodes, probeModelSlug, useOpenCodeCli);
+    const enabledNodes = useMemo(() => nodes.filter(n => n.enabled), [nodes]);
+    useEffect(() => {
+        setSmartFilter('all');
+        setSearch('');
+        setError('');
+    }, [probeModelSlug, useOpenCodeCli, sessionId, projectId, open]);
     const mode = proxyStatus?.mode ?? 'auto';
     const isBuiltInMode = mode === 'builtin';
     const isBuiltIn = isBuiltInMode && proxyStatus?.coreState === 'running';
     const showNodes = isBuiltIn && enabledNodes.length > 0;
-    const autoRotateOn = Boolean(proxyStatus?.builtinConfig.opencodeSmartRotation);
 
     // Probe once per thread opening. Status arrives over service events; a
     // latency measurement must never change this thread's saved route.
@@ -116,8 +119,8 @@ export function ComposerProxyPill({
         const vh = window.innerHeight;
         const margin = 10;
         const availWidth = Math.max(240, vw - margin * 2);
-        const compact = showNodes ? availWidth < 560 : true;
-        const desiredWidth = showNodes ? (compact ? 340 : 540) : 288;
+        const compact = showNodes ? vw <= 620 : true;
+        const desiredWidth = showNodes ? (compact ? 380 : 540) : 288;
         const width = Math.min(desiredWidth, availWidth);
         if (rect) {
             const isRtl = document.documentElement.dir === 'rtl'
@@ -126,13 +129,13 @@ export function ComposerProxyPill({
             const left = Math.max(margin, Math.min(preferredLeft, vw - width - margin));
             const spaceAbove = Math.floor(rect.top - 16);
             const spaceBelow = Math.floor(vh - rect.bottom - 16);
-            if (spaceAbove < 340 && spaceBelow > spaceAbove) {
+            if (spaceAbove < 285 && spaceBelow > spaceAbove) {
                 const top = Math.max(margin, Math.round(rect.bottom + 8));
-                const maxHeight = Math.max(180, Math.min(410, Math.floor(vh - top - margin)));
+                const maxHeight = Math.max(180, Math.min(compact && showNodes ? 480 : 380, Math.floor(vh - top - margin)));
                 return { left: Math.round(left), top, width: Math.round(width), maxHeight, compact, side: 'down' as const };
             }
             const bottom = Math.max(margin, Math.min(vh - 180, vh - rect.top + 8));
-            const maxHeight = Math.max(180, Math.min(410, Math.floor(rect.top - 16)));
+            const maxHeight = Math.max(180, Math.min(compact && showNodes ? 480 : 380, Math.floor(rect.top - 16)));
             return { left: Math.round(left), bottom: Math.round(bottom), width: Math.round(width), maxHeight, compact, side: 'up' as const };
         }
         return { left: margin, bottom: 72, width: Math.round(width), maxHeight: 370, compact, side: 'up' as const };
@@ -145,7 +148,10 @@ export function ComposerProxyPill({
 
     useEffect(() => {
         if (!open) return;
-        const updateLayout = () => setPopLayout(computePopLayout());
+        const updateLayout = (event: Event) => {
+            if (event.target instanceof Node && popRef.current?.contains(event.target)) return;
+            setPopLayout(computePopLayout());
+        };
         window.addEventListener('resize', updateLayout);
         window.addEventListener('scroll', updateLayout, true);
         const onDocDown = (ev: MouseEvent) => {
@@ -191,50 +197,29 @@ export function ComposerProxyPill({
     }, [effectiveRoute, enabledNodes, isClaudeCli]);
     const claudePinnedUnsupported = Boolean(claudePinnedNode && isAnthropicUnsupportedRegion(claudePinnedNode.region));
 
-    const probeModelSlug = isOpenCodeFree ? normalizeOpenCodeModelSlug(activeModel) : null;
-
-    const getNodeModelState = useCallback((node: ProxyNodeView): { status: ProxyNodeView['opencodeStatus']; cooldownUntil: number | null } => {
-        if (probeModelSlug) {
-            return node.opencodeModels?.[probeModelSlug] ?? { status: 'unknown', cooldownUntil: null };
-        }
-        return { status: node.opencodeStatus, cooldownUntil: node.cooldownUntil };
-    }, [probeModelSlug]);
-
     const poolStats = useMemo(() => {
         let clean = 0;
         let limited = 0;
         for (const n of enabledNodes) {
-            const st = getNodeModelState(n).status;
+            const st = n.opencodeStatus;
             if (st === 'clean') clean++;
             else if (st === 'rate_limited') limited++;
         }
         return { total: enabledNodes.length, clean, limited };
-    }, [enabledNodes, getNodeModelState]);
+    }, [enabledNodes]);
 
     const filteredNodes = useMemo(() => {
         const q = search.trim().toLowerCase();
         const base = enabledNodes.filter((n) => {
-            const st = getNodeModelState(n).status;
+            const st = n.opencodeStatus;
             if (isOpenCodeFree && smartFilter === 'clean' && st !== 'clean') return false;
             if (isOpenCodeFree && smartFilter === 'limited' && st !== 'rate_limited') return false;
             if (!q) return true;
             return `${n.name} ${n.region} ${n.protocol}`.toLowerCase().includes(q);
         });
-        const pinnedId = effectiveRoute.startsWith('node:') ? effectiveRoute.slice(5) : null;
-        return [...base].sort((a, b) => {
-            if (a.id === pinnedId) return -1;
-            if (b.id === pinnedId) return 1;
-            if (isOpenCodeFree) {
-                const rank = (s: ProxyNodeView['opencodeStatus']) => (s === 'clean' ? 0 : s === 'unknown' ? 1 : s === 'rate_limited' ? 2 : 3);
-                const ra = rank(getNodeModelState(a).status);
-                const rb = rank(getNodeModelState(b).status);
-                if (ra !== rb) return ra - rb;
-            }
-            const aMs = a.latencyMs ?? 99_999;
-            const bMs = b.latencyMs ?? 99_999;
-            return aMs - bMs;
-        });
-    }, [effectiveRoute, enabledNodes, getNodeModelState, isOpenCodeFree, search, smartFilter]);
+        // Keep rows under the pointer while latency and model results stream in.
+        return base;
+    }, [enabledNodes, isOpenCodeFree, search, smartFilter]);
 
     const rawHunt = proxyStatus?.hunt ?? null;
     const hunt = rawHunt && (!rawHunt.threadId || rawHunt.threadId === sessionId)
@@ -249,15 +234,12 @@ export function ComposerProxyPill({
         if (effectiveRoute.startsWith('node:')) {
             return enabledNodes.find((n) => n.id === effectiveRoute.slice(5)) ?? null;
         }
-        return enabledNodes.find((n) => n.id === proxyStatus?.opencodeNodeId)
-            ?? enabledNodes.find((n) => n.id === proxyStatus?.activeNodeId)
+        if (effectiveRoute !== 'opencode-smart') return null;
+        return enabledNodes.find((n) => n.id === (proxyStatus?.opencodeNodeId ?? proxyStatus?.activeNodeId))
             ?? null;
     }, [effectiveRoute, enabledNodes, isBuiltIn, proxyStatus?.activeNodeId, proxyStatus?.opencodeNodeId]);
 
-    const activeOpenCodeModelState = useMemo(
-        () => (activeOpenCodeNode ? getNodeModelState(activeOpenCodeNode) : { status: 'unknown' as const, cooldownUntil: null }),
-        [activeOpenCodeNode, getNodeModelState],
-    );
+    const activeIsClean = activeOpenCodeNode?.opencodeStatus === 'clean';
 
     // Resolve concise pill label & visual tone
     const pillInfo = useMemo(() => {
@@ -273,7 +255,7 @@ export function ComposerProxyPill({
                 icon: 'hunt' as const,
             };
         }
-        if (isExhausted) {
+        if (isExhausted && effectiveRoute === 'opencode-smart') {
             return {
                 text: labels.proxyHuntExhaustedLabel,
                 sub: '',
@@ -327,7 +309,7 @@ export function ComposerProxyPill({
                 icon: 'smart' as const,
             };
         }
-        if (isSwitched && hunt?.toNodeName) {
+        if (!effectiveRoute.startsWith('node:') && isSwitched && hunt?.toNodeName) {
             return {
                 text: `${labels.proxyHuntSwitchedLabel} ${hunt.toNodeName}`,
                 sub: '',
@@ -391,86 +373,69 @@ export function ComposerProxyPill({
         labels.proxyRouteOpenCodeSmart, mode, offline, proxyStatus,
     ]);
 
-    const applyRoute = async (nextRoute: ProxyRouteSpec, closeAfter = true) => {
+    const applyRoute = async (route: ProxyRouteSpec) => {
         setBusy(true);
+        setError('');
         try {
-            if (isClaudeCli) {
-                const safeRoute = resolveClaudeSafeProxyRoute(nextRoute);
-                if (sessionId) {
-                    const res = await window.workspace.proxySetThreadRoute(projectId, sessionId, safeRoute);
-                    if (res.status === 'thread') {
-                        onThreadRouteUpdated?.(safeRoute);
-                    }
-                } else {
-                    onThreadRouteUpdated?.(safeRoute);
-                }
-                if (closeAfter) setOpen(false);
+            const nextRoute = isClaudeCli ? resolveClaudeSafeProxyRoute(route) : route;
+            if (isClaudeCli && !sessionId) {
+                onThreadRouteUpdated?.(nextRoute);
                 return;
             }
-            if (sessionId) {
-                const res = await window.workspace.proxySetThreadRoute(projectId, sessionId, nextRoute, effectiveScope);
-                if (res.status === 'thread') {
-                    onThreadRouteUpdated?.('inherit');
-                }
-            } else {
-                await window.workspace.proxySetSubsystemRoute('threads', nextRoute, effectiveScope);
-                onThreadRouteUpdated?.('inherit');
-            }
-            if (closeAfter) setOpen(false);
+            const result = sessionId
+                ? await window.workspace.proxySetThreadRoute(projectId, sessionId, nextRoute, isClaudeCli ? undefined : effectiveScope)
+                : await window.workspace.proxySetSubsystemRoute('threads', nextRoute, effectiveScope);
+            if (result.status === 'thread' || result.status === 'proxyStatus') {
+                onThreadRouteUpdated?.(isClaudeCli ? nextRoute : 'inherit');
+            } else if (result.status === 'error') setError(result.detail ?? labels[result.code]);
+        } catch {
+            setError(labels.serviceUnavailable);
         } finally {
             setBusy(false);
         }
     };
 
     const handleQuickTest = async (target: 'general' | 'opencode') => {
-        setBusy(true);
+        setTesting(true);
+        setError('');
         try {
-            await window.workspace.proxyTestNodes({
+            const reply = await window.workspace.proxyTestNodes({
                 target,
                 ...(target === 'opencode' ? { model: activeModel, useOpenCodeCli } : {}),
             });
+            if (reply.status === 'error') setError(reply.detail ?? labels[reply.code]);
+        } catch {
+            setError(labels.serviceUnavailable);
         } finally {
-            setBusy(false);
+            setTesting(false);
         }
     };
 
     const handleSmartHunt = async () => {
         setHunting(true);
+        setError('');
         try {
             const reply = await window.workspace.proxyFindWorkingNode({
                 target: 'opencode',
                 model: activeModel,
                 useOpenCodeCli,
-                excludeCurrentNode: activeOpenCodeModelState.status === 'clean',
+                excludeCurrentNode: activeIsClean,
                 ...(projectId ? { projectId } : {}),
                 ...(sessionId ? { sessionId } : {}),
                 bindToThread: false,
             });
-            if (reply.status === 'proxyStatus' && reply.selectedNodeId && effectiveRoute !== 'opencode-smart') {
-                await applyRoute('opencode-smart', false);
-            }
+            if (reply.status === 'proxyStatus') {
+                if (reply.selectedNodeId && effectiveRoute !== 'opencode-smart') {
+                    await applyRoute(reply.selectedNodeId === 'DIRECT' ? 'direct' : `node:${reply.selectedNodeId}`);
+                } else if (!reply.selectedNodeId && reply.message !== 'aborted') {
+                    setError(reply.message === 'core_not_running' ? labels.proxyEngineNotRunningError
+                        : reply.message === 'timeout' ? labels.proxyHuntTimeout : labels.proxyHuntNoNodesError);
+                }
+            } else if (reply.status === 'error') setError(reply.detail ?? labels[reply.code]);
+        } catch {
+            setError(labels.serviceUnavailable);
         } finally {
             setHunting(false);
-        }
-    };
-
-    const handleToggleSmartRotation = async (nextOn: boolean) => {
-        setTogglingSmart(true);
-        try {
-            const baseNet = networkConfig ?? defaultNetworkConfig;
-            const baseBuiltin = normalizeBuiltinProxyConfig(proxyStatus?.builtinConfig ?? baseNet.builtin);
-            const res = await window.workspace.saveNetworkConfig({
-                ...baseNet,
-                builtin: {
-                    ...baseBuiltin,
-                    opencodeSmartRotation: nextOn,
-                },
-            });
-            if (res.status === 'ok') {
-                onSnapshotChange?.(res.snapshot);
-            }
-        } finally {
-            setTogglingSmart(false);
         }
     };
 
@@ -507,7 +472,7 @@ export function ComposerProxyPill({
         ]
         : isOpenCodeFree
             ? [
-                { value: 'opencode-smart', label: labels.proxyRouteOpenCodeSmart },
+                ...(isBuiltIn ? [{ value: 'opencode-smart' as const, label: labels.proxyRouteOpenCodeSmart }] : []),
                 ...(isBuiltIn ? [{ value: 'fastest' as const, label: labels.proxyRouteFastest }] : []),
                 { value: 'auto', label: labels.proxyRouteAuto },
                 { value: 'direct', label: labels.proxyRouteDirect },
@@ -521,7 +486,12 @@ export function ComposerProxyPill({
 
     const portalTarget = wrapRef.current?.closest('.desktop-app, .app') ?? (typeof document !== 'undefined' ? document.body : null);
     const nowTs = Date.now();
-    const showFilterStrip = isOpenCodeFree && (poolStats.clean > 0 || poolStats.limited > 0);
+    const showFilterStrip = isOpenCodeFree;
+    const compactNodes = showNodes && popLayout?.compact;
+    const openStudio = () => {
+        setOpen(false);
+        onOpenNetworkSettings();
+    };
 
     const routeIcon = pillInfo.icon === 'hunt'
         ? <LoaderCircle size={13} className="spinning" aria-hidden="true" />
@@ -542,7 +512,7 @@ export function ComposerProxyPill({
                 aria-label={labels.proxyPillAria}
                 aria-expanded={open}
                 aria-haspopup="dialog"
-                title={`${isOpenCodeFree ? labels.proxyRouteOpenCodeSmart : labels.proxyPillThreadTitle}: ${pillInfo.text}`}
+                title={`${labels.proxyPillThreadTitle}: ${pillInfo.text}`}
                 onClick={() => {
                     if (!open) setPopLayout(computePopLayout());
                     setOpen((v) => !v);
@@ -567,13 +537,14 @@ export function ComposerProxyPill({
                     ref={popRef}
                     className={`xratu-proxy-popover${showNodes ? ' has-nodes' : ''}${popLayout.compact ? ' is-compact' : ''}`}
                     role="dialog"
-                    aria-label={isOpenCodeFree ? labels.proxyRouteOpenCodeSmart : labels.proxyPillThreadTitle}
+                    aria-label={labels.proxyPillThreadTitle}
                     style={{
                         position: 'fixed',
                         left: `${popLayout.left}px`,
                         ...(popLayout.top !== undefined ? { top: `${popLayout.top}px` } : { bottom: `${popLayout.bottom ?? 72}px` }),
                         width: `${popLayout.width}px`,
                         maxHeight: `${popLayout.maxHeight}px`,
+                        ...(compactNodes ? { height: popLayout.maxHeight } : {}),
                     }}
                     {...popoverMotion(popLayout.side)}
                 >
@@ -585,8 +556,14 @@ export function ComposerProxyPill({
                                 ) : (
                                     <Globe size={13} aria-hidden="true" />
                                 )}
-                                <span>{isOpenCodeFree ? labels.proxyRouteOpenCodeSmart : labels.proxyPillThreadTitle}</span>
+                                <span>{labels.proxyPillThreadTitle}</span>
                             </span>
+                            {compactNodes && (
+                                <button type="button" className="ghost-btn small xratu-refresh-btn"
+                                    title={labels.proxyPillOpenStudio} aria-label={labels.proxyPillOpenStudio} onClick={openStudio}>
+                                    <Settings size={14} aria-hidden="true" />
+                                </button>
+                            )}
                         </div>
 
                         {isClaudeCli && (
@@ -613,6 +590,8 @@ export function ComposerProxyPill({
                                         key={opt.value}
                                         type="button"
                                         className={`xratu-proxy-pop-option${selected ? ' is-selected' : ''}`}
+                                        aria-pressed={selected}
+                                        title={opt.value === 'opencode-smart' ? labels.proxyOpenCodeSmartHelp : undefined}
                                         disabled={busy}
                                         onClick={() => void applyRoute(opt.value)}
                                     >
@@ -628,7 +607,7 @@ export function ComposerProxyPill({
                                 <button
                                     type="button"
                                     className="xratu-proxy-pop-option xratu-smart-find-row"
-                                    disabled={hunting || isHunting || busy || offline}
+                                    disabled={testing || hunting || isHunting || busy || offline}
                                     onClick={() => void handleSmartHunt()}
                                 >
                                     <span className="xratu-smart-find-label">
@@ -640,27 +619,16 @@ export function ComposerProxyPill({
                                         <span>
                                             {isHunting && hunt
                                                 ? `${labels.proxyHuntStatusLabel}${hunt.total > 0 ? ` (${hunt.tested}/${hunt.total})` : '…'}`
-                                                : activeOpenCodeModelState.status === 'clean'
+                                                : activeIsClean
                                                     ? labels.proxySmartNextCleanBtn
                                                     : labels.proxySmartFindCleanBtn}
                                         </span>
                                     </span>
                                 </button>
-                                <div
-                                    className="xratu-smart-auto-row"
-                                    title={labels.proxySmartNoNodesDesc}
-                                >
-                                    <span>{labels.proxySmartAutoRotateLabel}</span>
-                                    <SettingsSwitch
-                                        checked={autoRotateOn}
-                                        disabled={togglingSmart || offline}
-                                        label={labels.proxySmartAutoRotateAria}
-                                        onChange={(next) => void handleToggleSmartRotation(next)}
-                                    />
-                                </div>
                             </div>
                         )}
 
+                        {error && <p className="xratu-proxy-pop-note" role="alert" dir="auto">{error}</p>}
                         {isBuiltInMode && !isBuiltIn && (
                             <p className="xratu-proxy-pop-note" dir="auto">{labels.proxyPillEngineDownHint}</p>
                         )}
@@ -721,20 +689,17 @@ export function ComposerProxyPill({
                             ) : null
                         )}
 
-                        <div className="xratu-proxy-pop-actions">
+                        {!compactNodes && <div className="xratu-proxy-pop-actions">
                             <button
                                 type="button"
                                 className="settings-ghost-action xratu-proxy-studio-foot-btn"
                                 title={labels.proxyPillOpenStudio}
-                                onClick={() => {
-                                    setOpen(false);
-                                    onOpenNetworkSettings();
-                                }}
+                                onClick={openStudio}
                             >
                                 <Settings size={12} />
                                 <span>{labels.proxyPillOpenStudio}</span>
                             </button>
-                        </div>
+                        </div>}
                     </div>
 
                     {showNodes && (
@@ -754,12 +719,12 @@ export function ComposerProxyPill({
                                 <button
                                     type="button"
                                     className="ghost-btn small xratu-refresh-btn"
-                                    disabled={busy || hunting || offline}
+                                    disabled={testing || busy || hunting || offline}
                                     aria-label={isOpenCodeFree ? labels.proxySmartTestPoolBtn : labels.proxyTestAllBtn}
                                     title={isOpenCodeFree ? labels.proxySmartTestPoolBtn : labels.proxyTestAllBtn}
                                     onClick={() => void handleQuickTest(isOpenCodeFree ? 'opencode' : 'general')}
                                 >
-                                    <RefreshCw size={12} className={busy ? 'spinning' : undefined} />
+                                    <RefreshCw size={12} className={testing ? 'spinning' : undefined} />
                                 </button>
                             </div>
 
@@ -785,7 +750,7 @@ export function ComposerProxyPill({
                                         <span>{labels.proxyNodeFilterClean}</span>
                                         <span dir="ltr">{poolStats.clean}</span>
                                     </button>
-                                    {poolStats.limited > 0 && (
+
                                         <button
                                             type="button"
                                             role="tab"
@@ -796,17 +761,16 @@ export function ComposerProxyPill({
                                             <span>{labels.proxySmartFilterLimited}</span>
                                             <span dir="ltr">{poolStats.limited}</span>
                                         </button>
-                                    )}
                                 </div>
                             )}
 
                             <div className="xratu-proxy-pop-nodes">
                                 {filteredNodes.length === 0 ? (
                                     <p className="xratu-proxy-pop-note" dir="auto">{labels.proxyNodesNoMatch}</p>
-                                ) : filteredNodes.slice(0, 60).map((node) => {
+                                ) : filteredNodes.map((node) => {
                                     const routeVal: ProxyRouteSpec = `node:${node.id}`;
                                     const isPinned = effectiveRoute === routeVal;
-                                    const mState = isOpenCodeFree ? getNodeModelState(node) : null;
+                                    const mState = isOpenCodeFree ? { status: node.opencodeStatus, cooldownUntil: node.cooldownUntil } : null;
                                     const cooldown = mState ? formatCooldownShort(mState.cooldownUntil, nowTs) : '';
                                     const unsupportedForClaude = isClaudeCli && isAnthropicUnsupportedRegion(node.region);
                                     return (
@@ -814,6 +778,7 @@ export function ComposerProxyPill({
                                             key={node.id}
                                             type="button"
                                             className={`xratu-proxy-pop-node${isPinned ? ' is-selected' : ''}${mState?.status === 'rate_limited' || unsupportedForClaude ? ' is-limited' : ''}`}
+                                            aria-pressed={isPinned}
                                             disabled={busy}
                                             title={unsupportedForClaude ? labels.claudeProxyUnsupportedRegionWarning : undefined}
                                             onClick={() => void applyRoute(routeVal)}
@@ -823,9 +788,17 @@ export function ComposerProxyPill({
                                                 <span className="xratu-proxy-node-name" dir="auto">{node.name}</span>
                                             </span>
                                             <span className="xratu-proxy-node-right" dir="ltr">
+                                                {effectiveRoute === 'opencode-smart' && activeOpenCodeNode?.id === node.id && (
+                                                    <span className="xratu-proxy-clean-icon">{labels.proxyNodeActive}</span>
+                                                )}
                                                 {unsupportedForClaude && (
                                                     <span className="xratu-smart-node-limited">
                                                         {labels.claudeProxyUnsupportedRegionTag}
+                                                    </span>
+                                                )}
+                                                {mState && ['unknown', 'dead', 'geo_blocked'].includes(mState.status) && (
+                                                    <span className="xratu-proxy-ms is-timeout">
+                                                        {mState.status === 'dead' ? labels.proxyNodeDead : mState.status === 'geo_blocked' ? labels.proxyNodeBlocked : labels.proxySmartUntested}
                                                     </span>
                                                 )}
                                                 {mState?.status === 'clean' && (
@@ -833,14 +806,14 @@ export function ComposerProxyPill({
                                                 )}
                                                 {mState?.status === 'rate_limited' && (
                                                     <span className="xratu-smart-node-limited">
-                                                        {cooldown || labels.proxyNodeLimited}
+                                                        {labels.proxyNodeLimited}{cooldown ? ` · ${cooldown}` : ''}
                                                     </span>
                                                 )}
                                                 {node.latencyMs !== null ? (
-                                                    <span className={`xratu-proxy-ms${node.latencyMs > 350 ? ' is-slow' : ''}`}>
+                                                    <span className={`xratu-proxy-ms${isOpenCodeFree ? ' is-neutral' : ''}${node.latencyMs > 350 ? ' is-slow' : ''}`}>
                                                         {node.latencyMs}ms
                                                     </span>
-                                                ) : node.testedAt !== null ? (
+                                                ) : !isOpenCodeFree && node.testedAt !== null ? (
                                                     <span className="xratu-proxy-ms is-timeout">{labels.proxyNodeTimeout}</span>
                                                 ) : null}
                                                 {isPinned && <Check size={12} aria-hidden="true" />}

@@ -1299,10 +1299,7 @@
 }
 
 /* Unified main-chat composer geometry when attachments are disabled (e.g. sub-sessions). */
-.desktop-app .conversation-panel:not(.empty-conversation) .input-bar:is(
-    :not(.compose-dock:focus-within .input-bar):not(.menu-open):not(.composer-hold-open):not(:has(.is-proxy-pop-open)),
-    .attachment-menu-collapsed
-):not(:has(.has-attachments, .is-editing, .composer-edit-banner)) .composer:not(:has(.attach-btn)) {
+.desktop-app .conversation-panel.is-reading-history:not(.empty-conversation) .input-bar:not(.menu-open):not(:has(.is-proxy-pop-open)):not(:has(.has-attachments, .is-editing, .composer-edit-banner)) .composer:not(:has(.attach-btn)) {
     padding-inline-start: var(--composer-control-inset, 14px);
 }
 

@@ -76,7 +76,7 @@ export function isOpenCodeFreeModel(opts: {
 }): boolean {
     const engineId = opts.engineId ?? 'xratu';
     const rawModel = (opts.model ?? '').trim();
-    const lowerModel = rawModel.toLowerCase();
+    const lowerModel = rawModel.split('#', 1)[0].toLowerCase();
 
     if (engineId === 'opencode') {
         if (!lowerModel || lowerModel === 'default') {

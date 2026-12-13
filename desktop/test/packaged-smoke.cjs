@@ -40,7 +40,7 @@ async function launch(profile, { fresh = false } = {}) {
         executablePath: packaged ? path.resolve(packaged) : electron,
         args: [...(packaged ? [] : ['.']), `--user-data-dir=${profile}`, '--lang=en-US', ...headlessArgs],
         chromiumSandbox: true,
-        env: { ...env, XRATU_NO_OPEN_EXTERNAL: '1' },
+        env: { ...env, XRATU_NO_OPEN_EXTERNAL: '1', XRATU_CLI_INSTALL_ROOT: path.join(profile, 'test-cli') },
         timeout: 25_000,
     });
 }

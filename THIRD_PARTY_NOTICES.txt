@@ -1,6 +1,6 @@
 Third-party notices for Xratu
 
-T3 Code project registration, project monograms, native folder picker, workspace folder browsing, text direction, runtime settings layout, sidebar interaction patterns, and Antigravity ACP runtime/protocol/installer/auth patterns (AntigravityDriver, AntigravityAuth, antigravityAuthSupport, antigravityCallback, antigravityCliRelease, AntigravityInstallation, AntigravityAcpSupport, AntigravityProtocol, AcpSessionRuntime, clientPolicy)
+T3 Code project registration, project settings layout and t3.json script import conventions, project monograms, native folder picker, workspace folder browsing, text direction, runtime settings layout, sidebar interaction patterns, and Antigravity ACP runtime/protocol/installer/auth patterns (AntigravityDriver, AntigravityAuth, antigravityAuthSupport, antigravityCallback, antigravityCliRelease, AntigravityInstallation, AntigravityAcpSupport, AntigravityProtocol, AcpSessionRuntime, clientPolicy)
 Copyright (c) 2026 T3 Tools Inc. (MIT)
 https://github.com/pingdotgg/t3code/tree/e668e6141faef533509e1d38d0f984bb38431d3f
 See desktop/T3-CODE-LICENSE.txt and the Git history for ported sources and tests.

@@ -171,6 +171,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          DRAFT_ARGS=(--draft)
+          if [[ "${{ github.event_name }}" == workflow_dispatch && "${{ inputs.draft }}" == false ]]; then
+            DRAFT_ARGS=()
+          fi
           IS_PRERELEASE=""
           if [[ "$TAG" == *-* ]]; then
             IS_PRERELEASE="--prerelease"
@@ -179,12 +183,12 @@ jobs:
             gh release create "$TAG" release-artifacts/* \
               --title "Xratu $TAG" \
               --notes-file release-notes.md \
-              --draft \
+              "${DRAFT_ARGS[@]}" \
               $IS_PRERELEASE
           else
             gh release create "$TAG" release-artifacts/* \
               --title "Xratu $TAG" \
               --generate-notes \
-              --draft \
+              "${DRAFT_ARGS[@]}" \
               $IS_PRERELEASE
           fi

@@ -1,6 +1,7 @@
 export { XratuClient, XratuMcpClient, XratuRunHandle } from './client.js';
 export {
     discoverRuntimeState,
+    localRuntimeHealthUrl,
     isProcessAlive,
     readLocalAuthSecret,
     resolveConnectionTarget,
@@ -8,6 +9,7 @@ export {
     type ResolvedConnectionTarget,
 } from './discovery.js';
 export { openXratuEventStream, type EventStreamOptions } from './sse.js';
+export type * from './proxy-types.js';
 export {
     XratuApiError,
     type XratuActiveRun,
@@ -25,6 +27,7 @@ export {
     type XratuPendingApprovalItem,
     type XratuPendingQuestion,
     type XratuPendingQuestionItem,
+    type XratuPendingSecretRequest,
     type XratuProject,
     type XratuReply,
     type XratuRunOptions,

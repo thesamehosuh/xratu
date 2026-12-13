@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Globe, Search, ShieldCheck } from 'lucide-react';
+import { Check, ChevronDown, Globe, Search } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Locale } from '../../../desktop/shared/contracts';
@@ -244,7 +244,7 @@ export function ProxyRoutePicker({
                             <div className="xratu-route-picker-nodes-list">
                                 {filteredNodes.length === 0 ? (
                                     <p className="xratu-proxy-pop-note" dir="auto">{labels.proxyNodesNoMatch}</p>
-                                ) : filteredNodes.slice(0, 80).map((node) => {
+                                ) : filteredNodes.map((node) => {
                                     const spec: ProxyRouteSpec = `node:${node.id}`;
                                     const selected = value === spec;
                                     return (
@@ -264,9 +264,6 @@ export function ProxyRoutePicker({
                                                 <span className="xratu-proxy-node-name" dir="auto">{node.name}</span>
                                             </span>
                                             <span className="xratu-proxy-node-right" dir="ltr">
-                                                {includeOpenCodeSmart && node.opencodeStatus === 'clean' && (
-                                                    <ShieldCheck size={11} className="xratu-proxy-clean-icon" aria-label={labels.proxyNodeClean} />
-                                                )}
                                                 {node.latencyMs !== null ? (
                                                     <span className={`xratu-proxy-ms${node.latencyMs > 350 ? ' is-slow' : ''}`}>
                                                         {node.latencyMs}ms

@@ -1,4 +1,4 @@
-import { Play, Plus, Radar, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
+import { Pencil, Play, Plus, Radar, ShieldCheck, Terminal, Trash2, X } from 'lucide-react';
 import { useState } from 'react';
 import type { Locale, ProjectedProject, Snapshot } from '../../desktop/shared/contracts';
 import { strings } from '../../desktop/shared/strings';
@@ -18,11 +18,6 @@ export function DesktopPermissionsSettings({
 }) {
     const labels = strings[language];
     const [ruleScope, setRuleScope] = useState('');
-    const [scriptName, setScriptName] = useState('');
-    const [scriptCmd, setScriptCmd] = useState('');
-    const [scriptOnWt, setScriptOnWt] = useState(false);
-    const [detecting, setDetecting] = useState(false);
-
     if (!project) {
         return (
             <section className="settings-page preferences-page">
@@ -36,7 +31,7 @@ export function DesktopPermissionsSettings({
     }
 
     const rules = project.approvalRules ?? [];
-    const scripts = project.scripts ?? [];
+
 
     const saveRules = async (next: ProjectApprovalRule[]) => {
         const res = await window.workspace.saveProjectApprovalRules(project.id, next);
@@ -56,44 +51,6 @@ export function DesktopPermissionsSettings({
             { id: `rule-${Date.now().toString(36)}`, scope, label, createdAt: Date.now() },
         ]);
         setRuleScope('');
-    };
-
-    const saveScripts = async (next: ProjectScript[]) => {
-        const res = await window.workspace.saveProjectScripts(project.id, next);
-        if (res.status === 'ok') onSnapshotChange(res.snapshot);
-    };
-
-    const handleAddScript = async () => {
-        const name = scriptName.trim();
-        const command = scriptCmd.trim();
-        if (!name || !command) return;
-        await saveScripts([
-            ...scripts,
-            {
-                id: `script-${Date.now().toString(36)}`,
-                name,
-                command,
-                icon: 'play',
-                ...(scriptOnWt ? { runOnWorktreeCreate: true } : {}),
-            },
-        ]);
-        setScriptName('');
-        setScriptCmd('');
-        setScriptOnWt(false);
-    };
-
-    const handleDetect = async () => {
-        setDetecting(true);
-        try {
-            const res = await window.workspace.detectProjectScripts(project.id, project.sessionId);
-            if (res.status === 'detectedScripts' && res.scripts.length > 0) {
-                const existing = new Set(scripts.map((s) => s.command));
-                const merged = [...scripts, ...res.scripts.filter((s) => !existing.has(s.command))].slice(0, 32);
-                await saveScripts(merged);
-            }
-        } finally {
-            setDetecting(false);
-        }
     };
 
     return (
@@ -157,101 +114,119 @@ export function DesktopPermissionsSettings({
                     </div>
                 </section>
 
-                <section className="settings-card preference-section">
-                    <div className="settings-section-head">
-                        <span className="desktop-section-title-icon">
-                            <Terminal size={14} aria-hidden="true" />
-                            <h3>{labels.scriptsTitle}</h3>
-                        </span>
-                        <button
-                            type="button"
-                            className="settings-ghost-action"
-                            disabled={detecting}
-                            onClick={() => { void handleDetect(); }}
-                        >
-                            <Radar size={13} />
-                            <span>{labels.detectScripts}</span>
-                        </button>
-                    </div>
-                    <div className="xratu-settings-card">
-                        {scripts.length > 0 && (
-                            <ul className="xratu-card-list">
-                                {scripts.map((script) => (
-                                    <li key={script.id} className="xratu-settings-row">
-                                        <div className="xratu-settings-row-main">
-                                            <div className="desktop-eco-row-head">
-                                                <Play size={12} aria-hidden="true" />
-                                                <strong>{script.name}</strong>
-                                                {script.runOnWorktreeCreate && (
-                                                    <span className="desktop-eco-pill is-accent">{labels.gitWorktreeLabel}</span>
-                                                )}
-                                            </div>
-                                            <code className="desktop-eco-endpoint" dir="ltr">{script.command}</code>
-                                        </div>
-                                        <div className="xratu-settings-row-control">
-                                            <button
-                                                type="button"
-                                                className="ghost-btn small"
-                                                aria-label={`${labels.deleteConnection}: ${script.name}`}
-                                                title={labels.deleteConnection}
-                                                onClick={() => { void saveScripts(scripts.filter((s) => s.id !== script.id)); }}
-                                            >
-                                                <Trash2 size={13} />
-                                            </button>
-                                        </div>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                        <form
-                            className={`xratu-perm-script-form${scripts.length > 0 ? ' has-top-divider' : ''}`}
-                            onSubmit={(e) => { e.preventDefault(); void handleAddScript(); }}
-                        >
-                            <div className="desktop-field-grid">
-                                <div className="desktop-field">
-                                    <label htmlFor="desktop-script-name">{labels.scriptName}</label>
-                                    <input
-                                        id="desktop-script-name"
-                                        type="text"
-                                        value={scriptName}
-                                        placeholder="dev"
-                                        onChange={(e) => setScriptName(e.target.value)}
-                                    />
-                                </div>
-                                <div className="desktop-field">
-                                    <label htmlFor="desktop-script-cmd">{labels.scriptCommand}</label>
-                                    <input
-                                        id="desktop-script-cmd"
-                                        type="text"
-                                        dir="ltr"
-                                        value={scriptCmd}
-                                        placeholder="npm run dev"
-                                        onChange={(e) => setScriptCmd(e.target.value)}
-                                    />
-                                </div>
-                            </div>
-                            <div className="xratu-perm-script-foot">
-                                <div className="desktop-ws-check-row">
-                                    <SettingsSwitch
-                                        checked={scriptOnWt}
-                                        label={labels.scriptRunOnWorktree}
-                                        onChange={setScriptOnWt}
-                                    />
-                                    <span>{labels.scriptRunOnWorktree}</span>
-                                </div>
-                                <button
-                                    type="submit"
-                                    className="settings-primary-action"
-                                    disabled={!scriptName.trim() || !scriptCmd.trim()}
-                                >
-                                    <Plus size={13} />
-                                    <span>{labels.addScript}</span>
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                </section>
+                <ProjectScripts key={project.id} language={language} project={project} onSnapshotChange={onSnapshotChange} />
             </div>
         </section>
     );
+}
+
+export function ProjectScripts({ project, language, onSnapshotChange }: {
+    project: ProjectedProject;
+    language: Locale;
+    onSnapshotChange: (snapshot: Snapshot) => void;
+}) {
+    const l = strings[language];
+    const scripts = project.scripts ?? [];
+    const [draft, setDraft] = useState<ProjectScript>();
+    const [found, setFound] = useState<ProjectScript[]>([]);
+    const [busy, setBusy] = useState(false);
+    const [notice, setNotice] = useState('');
+    const save = async (next: ProjectScript[]) => {
+        setBusy(true);
+        setNotice('');
+        try {
+            const reply = await window.workspace.saveProjectScripts(project.id, next);
+            if (reply.status === 'ok') {
+                onSnapshotChange(reply.snapshot);
+                setDraft(undefined);
+                setFound(list => list.filter(entry => !next.some(item => item.command === entry.command)));
+            } else setNotice(reply.status === 'error' ? l[reply.code] : l.invalidRequest);
+        } catch { setNotice(l.invalidRequest); }
+        finally { setBusy(false); }
+    };
+    const detect = async (source: 't3' | 'package') => {
+        setBusy(true);
+        setNotice('');
+        setFound([]);
+        try {
+            const reply = await window.workspace.detectProjectScripts(project.id, undefined, source);
+            if (reply.status !== 'detectedScripts') {
+                setNotice(source === 't3' ? l.projectImportError : l.invalidRequest);
+                return;
+            }
+            const list = reply.scripts.filter(item => !scripts.some(script => script.command === item.command));
+            setFound(list);
+            if (!list.length) setNotice(l.projectNoActions);
+        } catch { setNotice(l.serviceUnavailable); }
+        finally { setBusy(false); }
+    };
+    return <section className="settings-card preference-section">
+        <div className="settings-section-head">
+            <span className="desktop-section-title-icon"><Terminal size={14} /><h3>{l.scriptsTitle}</h3></span>
+            <div className="desktop-eco-head-actions">
+                <button type="button" className="settings-ghost-action" disabled={busy || !!draft} onClick={() => void detect('package')}>
+                    <Radar size={13} />{l.detectScripts}
+                </button>
+                <button type="button" className="settings-ghost-action" disabled={busy || !!draft} onClick={() => void detect('t3')}>{l.projectImport}</button>
+            </div>
+        </div>
+        {notice && <p className="settings-status" role="status">{notice}</p>}
+        <div className="xratu-settings-card" aria-busy={busy}>
+            {found.length > 0 && <div className="xratu-settings-row">
+                <p className="xratu-settings-row-desc">{l.projectReview}</p>
+                <button className="ghost-btn small" aria-label={l.close} onClick={() => setFound([])}><X size={14} /></button>
+            </div>}
+            {[...found, ...scripts].map(item => {
+                const candidate = found.includes(item);
+                return <div key={String(candidate) + item.id} className="xratu-settings-row">
+                    <div className="xratu-settings-row-main">
+                        <div className="desktop-eco-row-head">
+                            <Play size={12} /><strong dir="auto">{item.name}</strong>
+                            {item.runOnWorktreeCreate && <span className="desktop-eco-pill is-accent">{l.gitWorktreeLabel}</span>}
+                        </div>
+                        <code className="desktop-eco-endpoint" dir="ltr">{item.command}</code>
+                    </div>
+                    <div className="xratu-settings-row-control">
+                        <button className="ghost-btn small" disabled={busy || !!draft}
+                            aria-label={`${candidate ? l.addScript : l.edit} ${item.name}`}
+                            onClick={() => setDraft(candidate ? { ...item, id: crypto.randomUUID() } : item)}>
+                            {candidate ? <Plus size={14} /> : <Pencil size={14} />}
+                        </button>
+                        {!candidate && <button className="ghost-btn small" aria-label={`${l.projectRemoveScript} ${item.name}`}
+                            disabled={busy || !!draft} onClick={() => void save(scripts.filter(script => script.id !== item.id))}>
+                            <Trash2 size={13} />
+                        </button>}
+                    </div>
+                </div>;
+            })}
+            {draft ? <form className="xratu-perm-script-form has-top-divider" onSubmit={event => {
+                event.preventDefault();
+                void save(scripts.some(s => s.id === draft.id)
+                    ? scripts.map(s => s.id === draft.id ? draft : s) : [...scripts, draft]);
+            }}>
+                <div className="desktop-field-grid">
+                    <label className="desktop-field">{l.scriptName}
+                        <input disabled={busy} autoFocus dir="auto" maxLength={64} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} />
+                    </label>
+                    <label className="desktop-field">{l.scriptCommand}
+                        <input disabled={busy} dir="ltr" maxLength={2048} value={draft.command} onChange={event => setDraft({ ...draft, command: event.target.value })} />
+                    </label>
+                </div>
+                <div className="xratu-perm-script-foot">
+                    <div className="desktop-ws-check-row">
+                        <SettingsSwitch disabled={busy} checked={!!draft.runOnWorktreeCreate} label={l.scriptRunOnWorktree}
+                            onChange={value => setDraft({ ...draft, runOnWorktreeCreate: value })} />
+                        {l.scriptRunOnWorktree}
+                    </div>
+                    <button className="settings-ghost-action" type="button" onClick={() => setDraft(undefined)}>{l.cancel}</button>
+                    <button className="settings-primary-action" type="submit" disabled={busy || !draft.name.trim() || !draft.command.trim()}>{l.projectSave}</button>
+                </div>
+            </form> : <div className="xratu-settings-row">
+                <button className="settings-ghost-action" disabled={busy}
+                    onClick={() => setDraft({ id: crypto.randomUUID(), name: '', command: '', icon: 'play' })}>
+                    <Plus size={13} />{l.addScript}
+                </button>
+            </div>}
+        </div>
+    </section>;
 }

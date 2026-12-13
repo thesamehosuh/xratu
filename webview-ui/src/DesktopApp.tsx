@@ -147,7 +147,7 @@ function App() {
     const [workspaceCardOpen, setWorkspaceCardOpen] = useState(false);
     const [detailPopup, setDetailPopup] = useState<{ kind: 'backgroundJob'; jobId: string } | null>(null);
 
-    const [settingsState, setSettingsState] = useState<{ section: DesktopSettingsSection; returnToComposer?: boolean; autoScanProxyClients?: boolean }>();
+    const [settingsState, setSettingsState] = useState<{ section: DesktopSettingsSection; projectId?: string; returnToComposer?: boolean; autoScanProxyClients?: boolean }>();
     const [usageOpen, setUsageOpen] = useState(false);
     const [downloadsOpen, setDownloadsOpen] = useState(false);
     const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>({
@@ -369,7 +369,7 @@ function App() {
                 setError(response.code);
                 setToast({
                     id: crypto.randomUUID(),
-                    message: labels[response.code],
+                    message: response.detailKey === 'worktreeSetupFailed' ? [labels.worktreeSetupFailed, response.detail].filter(Boolean).join('\n') : labels[response.code],
                     tone: 'error',
                     ...(response.code === 'storageUnavailable' || response.code === 'serviceUnavailable'
                         ? { actionLabel: labels.tryAgain, onAction: () => void window.workspace.read().then((reply) => {
@@ -1417,7 +1417,7 @@ function App() {
                 refreshGit();
                 notify(res.branch, 'success');
             } else if (res?.status === 'error') {
-                notify(res.detail ?? labels[res.code], 'error');
+                notify(res.detailKey === 'worktreeSetupFailed' ? [labels.worktreeSetupFailed, res.detail].filter(Boolean).join('\n') : res.detail ?? labels[res.code], 'error');
             }
         },
         onOpenSettingsSection: (section) => setSettingsState({ section, returnToComposer: true }),
@@ -1628,7 +1628,7 @@ function App() {
                 </span>
             </div>
     );
-    const isOnboarding = !selected && (snapshot?.projects.length ?? 0) === 0;
+    const isOnboarding = !!snapshot && !snapshot.onboardingCompleted && !selected && !snapshot?.projects.length && !snapshot?.otherProjects?.length;
     const effectiveSidebarOpen = sidebarOpen && !isOnboarding;
     const showSidebarDock = wide && effectiveSidebarOpen;
     const showSurfaceSide = wide && surfaceOpen && !!selected && !missingSelected;
@@ -1727,6 +1727,18 @@ function App() {
         );
     }
 
+    if (!snapshot && error) {
+        return (
+            <div className="desktop-welcome-empty" dir={language === 'fa' ? 'rtl' : 'ltr'}>
+                <div className="xratu-recovery-card" role="alert">
+                    <p>{labels[error]}</p>
+                    <button type="button" className="settings-primary-action" disabled={working}
+                        onClick={() => void run('read', () => window.workspace.read())}>{labels.tryAgain}</button>
+                </div>
+            </div>
+        );
+    }
+
     return (
         <XratuMotionRoot reduced={appearance.motion === 'reduced'}>
         <div
@@ -1791,6 +1803,7 @@ function App() {
                 onOpenScratch={openScratch}
                 onOpenAddProject={() => setAddProjectOpen(true)}
                 onSelectProject={handleSelectProject}
+                onProjectSettings={(projectId) => setSettingsState({ section: 'projects', projectId })}
                 onRemoveProject={handleRemoveProject}
                 onSelectThread={(projectId, sessionId) => void handleSelectThread(projectId, sessionId)}
                 onNewThread={(projectId) => void handleNewThread(projectId)}
@@ -2206,7 +2219,7 @@ function App() {
                             setThreadChangeSeq((curr) => ({ ...curr, [selected.id]: (curr[selected.id] ?? 0) + 1 }));
                             refreshGit();
                         } else if (res.status === 'error') {
-                            notify(res.detail ?? labels[res.code], 'error');
+                            notify(res.detailKey === 'worktreeSetupFailed' ? [labels.worktreeSetupFailed, res.detail].filter(Boolean).join('\n') : res.detail ?? labels[res.code], 'error');
                         }
                     }).catch(() => notify(labels.serviceUnavailable, 'error'));
                 }}
@@ -2308,6 +2321,7 @@ function App() {
                 {settingsState && (
                     <DesktopSettingsModal
                         key="settings-modal"
+                        initialProjectId={settingsState.projectId}
                         initialSection={settingsState.section}
                         autoScanProxyClients={settingsState.autoScanProxyClients}
                         language={language}

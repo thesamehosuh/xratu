@@ -1,6 +1,6 @@
 import {
     ArrowLeft, ArrowRight, Check, ChevronRight, Cpu, Download, FolderGit2, FolderOpen, FolderX,
-    KeyRound, Laptop, LoaderCircle, Plus, Radar, RefreshCw, Settings, SquarePen, Trash2, X,
+    KeyRound, Laptop, LoaderCircle, Plus, RefreshCw, Settings, SquarePen, Trash2, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Locale, Snapshot } from '../../desktop/shared/contracts';
@@ -81,7 +81,6 @@ export function DesktopWelcome({
     const [selectedExternalIds, setSelectedExternalIds] = useState<Set<string>>(() => new Set());
     const [committingExternal, setCommittingExternal] = useState(false);
     const [proxyNotice, setProxyNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
-    const [huntingIp, setHuntingIp] = useState(false);
     const [selectedFreeModel, setSelectedFreeModel] = useState<string>('');
     const [finishingPreset, setFinishingPreset] = useState(false);
 
@@ -271,11 +270,11 @@ export function DesktopWelcome({
         }
     };
 
-    const handleScanVpnClients = async () => {
+    const handleScanVpnClients = async (chooseFolder = false) => {
         setScanningClients(true);
         setProxyNotice(null);
         try {
-            const res = await window.workspace.proxyScanExternalClients();
+            const res = await window.workspace.proxyScanExternalClients(chooseFolder);
             if (res.status === 'proxyExternalScan') {
                 setExternalScan({ token: res.token, items: res.items });
                 setSelectedExternalIds(new Set(res.items.filter((it) => !it.alreadyImported).map((it) => it.id)));
@@ -336,32 +335,6 @@ export function DesktopWelcome({
             setProxyNotice({ tone: 'error', text: labels.serviceUnavailable });
         } finally {
             setImportingSub(false);
-        }
-    };
-
-    const handleQuickHuntOpenCode = async () => {
-        setHuntingIp(true);
-        setProxyNotice(null);
-        try {
-            await activateMihomoForOpenCodeFree();
-            const modelToProbe = selectedFreeModel || freeOpenCodeModels[0]?.id || 'opencode/big-pickle';
-            const res = await window.workspace.proxyFindWorkingNode({
-                target: 'opencode',
-                model: modelToProbe,
-                useOpenCodeCli: true,
-            });
-            if (res.status === 'proxyStatus') {
-                setLocalProxyStatus(res.proxy);
-                if (res.selectedNodeName) {
-                    setProxyNotice({ tone: 'ok', text: `${labels.proxyHuntSwitchedLabel} ${res.selectedNodeName}` });
-                } else {
-                    setProxyNotice({ tone: 'error', text: labels.proxyHuntNoNodesError });
-                }
-            }
-        } catch {
-            setProxyNotice({ tone: 'error', text: labels.serviceUnavailable });
-        } finally {
-            setHuntingIp(false);
         }
     };
 
@@ -477,6 +450,23 @@ export function DesktopWelcome({
         : installState.phase === 'extracting'
             ? labels.welcomeFreeExtracting
             : labels.welcomeFreeDownloading;
+
+    if (snapshot?.onboardingCompleted) {
+        return (
+            <section className="desktop-welcome-empty">
+                <div className="xratu-recovery-card">
+                    <div className="xratu-recovery-actions">
+                        <button type="button" className="settings-primary-action" disabled={working} onClick={onOpenFolder}>
+                            <FolderOpen size={16} aria-hidden="true" />{labels.chooseAnotherFolder}
+                        </button>
+                        <button type="button" className="settings-ghost-action" disabled={working} onClick={onOpenScratch}>
+                            {labels.startWithoutProject}
+                        </button>
+                    </div>
+                </div>
+            </section>
+        );
+    }
 
     return (
         <section className="desktop-welcome-empty xratu-onboarding" aria-label={labels.welcomeTitle}>
@@ -654,15 +644,6 @@ export function DesktopWelcome({
                                                 <Check size={12} strokeWidth={2.5} aria-hidden="true" />
                                                 <span>{enabledProxyNodes.length} {labels.welcomeFreeStepProxyReady}</span>
                                             </span>
-                                            <button
-                                                type="button"
-                                                className="xratu-free-btn-link is-compact"
-                                                disabled={huntingIp}
-                                                onClick={() => void handleQuickHuntOpenCode()}
-                                            >
-                                                {huntingIp ? <LoaderCircle size={12} className="spinning" /> : <Radar size={12} />}
-                                                <span>{labels.proxySmartFindCleanBtn}</span>
-                                            </button>
                                         </div>
                                     )}
                                 </div>
@@ -793,6 +774,12 @@ export function DesktopWelcome({
                                                     </button>
                                                 </>
                                             )}
+                                            <button type="button" className="xratu-free-btn-link"
+                                                disabled={scanningClients || committingExternal}
+                                                onClick={() => void handleScanVpnClients(true)}>
+                                                <FolderOpen size={14} aria-hidden="true" />
+                                                <span>{labels.proxyImportClientFolder}</span>
+                                            </button>
                                             <button
                                                 type="button"
                                                 className="xratu-free-btn-link"

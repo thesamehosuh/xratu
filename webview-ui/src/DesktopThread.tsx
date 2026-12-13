@@ -1,3 +1,4 @@
+import { hermesAnswer, effectiveHermesTurns, visibleConversation } from '../../packages/engine/src/local/hermesTranscript';
 import type { DesktopChildSessionView } from '../../desktop/shared/orchestration-contracts';
 import { agentGroupStatus, agentTone, DesktopAgentGroup, isAgentActive } from './DesktopAgentGroup';
 import { SubagentAvatarCircles } from './components/SubagentAvatarCircles';
@@ -475,6 +476,8 @@ export function DesktopThread({
     const initialPosition = useRef(scrollPositions.get(threadKey));
     const following = useRef(initialPosition.current === undefined);
     const restored = useRef(false);
+    const [readingHistory, setReadingHistory] = useState(false);
+    const previousTranscriptTop = useRef(0);
     const [awayFromEnd, setAwayFromEnd] = useState(!following.current);
     const [expandedErrorDetailId, setExpandedErrorDetailId] = useState<string | null>(null);
     const notifiedFailedIdsRef = useRef<Set<string>>(new Set());
@@ -610,7 +613,16 @@ export function DesktopThread({
         && threadState.projectId === projectId
         && (!selectedSessionId || threadState.sessionId === selectedSessionId),
     );
-    const thread = threadMatchesKey ? threadState : threadCache?.get(threadCacheKey);
+    const rawThread = threadMatchesKey ? threadState : threadCache?.get(threadCacheKey);
+    const displayMessages = useMemo(() => rawThread && visibleConversation(rawThread.messages), [rawThread?.messages]);
+    const thread = useMemo(() => {
+        if (!rawThread || displayMessages === rawThread.messages || !displayMessages) return rawThread;
+        const run = rawThread.run;
+        const turn = run && effectiveHermesTurns(rawThread.messages).get(run.id);
+        return { ...rawThread, messages: displayMessages, run: run && turn
+            ? { ...run, text: hermesAnswer(run.text, turn, true), steps: [], filesRead: [] }
+            : run };
+    }, [rawThread, displayMessages]);
     const optimisticMatchesThread = Boolean(
         optimisticComposerModel
         && optimisticComposerModel.projectId === projectId
@@ -653,6 +665,7 @@ export function DesktopThread({
     const activeEngine: DesktopEngineId = composerModel?.engineId
         ?? thread?.run?.engineId
         ?? (thread?.model || thread?.messages.length ? thread.engineId : undefined)
+        ?? (project.modelOverride ? 'xratu' : project.defaultCli?.engineId)
         ?? snapshot?.engineConfig?.activeEngine
         ?? 'xratu';
     const isCliEngine = activeEngine !== 'xratu';
@@ -669,6 +682,7 @@ export function DesktopThread({
         ? (
             (composerModel?.engineId === activeEngine ? composerModel.model : undefined)
             ?? (thread?.engineId === activeEngine && thread?.model ? thread.model : undefined)
+            ?? (project.defaultCli?.engineId === activeEngine ? project.defaultCli.model : undefined)
             ?? snapshot?.engineConfig?.cliModels?.[activeEngine]
             ?? 'default'
         )
@@ -728,7 +742,7 @@ export function DesktopThread({
             return { ...prev, [bucketKey]: [...list.slice(-24), entry] };
         });
     }, []);
-    const defaultThreadMode: TurnMode = embeddedSideChat ? 'plan' : 'full';
+    const defaultThreadMode: TurnMode = embeddedSideChat ? 'plan' : thread?.defaultMode ?? (!thread?.messages.length ? project.defaultMode : undefined) ?? 'full';
     const modeThreadKey = selectedSessionId ? `${projectId}:${selectedSessionId}` : threadKey;
     const [modeByThread, setModeByThread] = useState<Record<string, TurnMode>>({});
     const [lastBuildModeByThread, setLastBuildModeByThread] = useState<Record<string, Exclude<TurnMode, 'plan'>>>({});
@@ -926,8 +940,9 @@ export function DesktopThread({
     }, [captureTransitionBaseline]);
 
     useEffect(() => {
-        onThreadSnapshot?.(thread);
-    }, [onThreadSnapshot, thread]);
+        // Cache the original run so later deltas and rewind keep their stored offsets.
+        onThreadSnapshot?.(rawThread);
+    }, [onThreadSnapshot, rawThread]);
 
     useEffect(() => {
         onBusyChange?.(busy);
@@ -1016,6 +1031,7 @@ export function DesktopThread({
             setThreadState((prev) => (prev?.sessionId === cached.sessionId && prev.projectId === cached.projectId ? prev : cached));
         }
         setAwayFromEnd(!following.current);
+        setReadingHistory(false);
         setError(undefined);
         setEditingQueuedItem(null);
         setDismissedInterruptedId(null);
@@ -2097,6 +2113,7 @@ export function DesktopThread({
                 scrollPositions.delete(threadKey);
                 if (mounted.current && isOriginActive({ ...origin, replySessionId: reply.thread.sessionId })) {
                     following.current = true;
+                    setReadingHistory(false);
                     setAwayFromEnd(false);
                     let applied = true;
                     setThread((prev) => {
@@ -2537,6 +2554,7 @@ export function DesktopThread({
             if (Math.abs(area.scrollTop - value) <= 1) return;
             programmaticScrollRef.current = true;
             area.scrollTop = value;
+            previousTranscriptTop.current = area.scrollTop;
             window.requestAnimationFrame(() => {
                 programmaticScrollRef.current = false;
             });
@@ -2561,6 +2579,7 @@ export function DesktopThread({
             if (Math.abs(target - area.scrollTop) <= 1.5) return;
             programmaticScrollRef.current = true;
             area.scrollTop = area.scrollHeight;
+            previousTranscriptTop.current = area.scrollTop;
             window.requestAnimationFrame(() => {
                 programmaticScrollRef.current = false;
             });
@@ -2572,7 +2591,11 @@ export function DesktopThread({
 
     function onTranscriptScroll() {
         const area = scroll.current;
-        if (!area || !restored.current || programmaticScrollRef.current) return;
+        if (!area || !restored.current) return;
+        const delta = area.scrollTop - previousTranscriptTop.current;
+        previousTranscriptTop.current = area.scrollTop;
+        if (programmaticScrollRef.current) return;
+        if (delta !== 0) setReadingHistory(delta < 0 && area.scrollHeight - area.clientHeight - area.scrollTop > 2);
         following.current = area.scrollHeight - area.scrollTop - area.clientHeight < 80;
         setAwayFromEnd(!following.current);
         if (following.current) scrollPositions.delete(threadKey);
@@ -2755,8 +2778,12 @@ export function DesktopThread({
     const handleRewindAndEditUserMessage = useCallback(async (userIndex: number, value: string, restoreFiles = false) => {
         if (!sessionId || active || busy || submitting.current || userIndex < 0 || !thread) return;
         const origin = { projectId, sessionId, startSeq: lastSeq.current };
-        const totalUsers = thread.messages.filter((m) => m.role === 'user').length;
-        const turns = Math.max(1, totalUsers - userIndex);
+        // Rewind counts stored turns, including hidden Hermes tool results.
+        const target = thread.messages.filter(m => m.role === 'user')[userIndex];
+        const storedUsers = rawThread?.messages.filter(m => m.role === 'user') ?? [];
+        const storedIndex = storedUsers.findIndex(m => m.id === target?.id);
+        if (storedIndex < 0) return;
+        const turns = storedUsers.length - storedIndex;
         submitting.current = true;
         setBusy(true);
         setError(undefined);
@@ -2797,7 +2824,7 @@ export function DesktopThread({
             submitting.current = false;
             if (mounted.current) setBusy(false);
         }
-    }, [active, applyCommandThreadReply, busy, changePrompt, focusPrompt, isOriginActive, language, onNotify, onRefreshGit, projectId, sessionId, thread]);
+    }, [active, applyCommandThreadReply, busy, changePrompt, focusPrompt, isOriginActive, language, onNotify, onRefreshGit, projectId, rawThread, sessionId, thread]);
 
     const transcriptPrefs = useMemo<TranscriptPrefs>(() => ({
         expand: {},
@@ -3579,7 +3606,7 @@ export function DesktopThread({
         }
     }, [appendReviewComment, labels, openMenu]);
 
-    return <section aria-label={labels.conversation} className={`conversation-panel desktop-conversation${empty ? ' empty-conversation' : ''}${embeddedSideChat ? ' is-sidechat' : ''}`}>
+    return <section aria-label={labels.conversation} className={`conversation-panel desktop-conversation${readingHistory ? ' is-reading-history' : ''}${empty ? ' empty-conversation' : ''}${embeddedSideChat ? ' is-sidechat' : ''}`}>
         <div className="chat-stage desktop-transcript-area" onContextMenu={handleTranscriptContextMenu}>
             <AgentNavigation.Provider value={openChild}>
                 <TranscriptLinks.Provider value={transcriptLinks}>
@@ -3640,23 +3667,23 @@ export function DesktopThread({
             : awayFromEnd && <button
                 type="button"
                 className="jump-btn desktop-jump"
-                onMouseDown={(event) => {
-                    // Prevent blurring the focused composer textarea on mousedown - otherwise
-                    // the composer collapses before mouseup and shifts the button away from the cursor.
-                    event.preventDefault();
-                }}
                 onClick={() => {
                     const area = scroll.current;
                     if (area) {
                         area.scrollTop = area.scrollHeight;
                         following.current = true;
+                        setReadingHistory(false);
                         setAwayFromEnd(false);
                         scrollPositions.delete(threadKey);
                     }
                 }}
             ><ArrowDown size={13} /><span>{t('jumpToBottom')}</span></button>}
         </div>
-        <div className="compose-dock desktop-composer-area">
+        <div className="compose-dock desktop-composer-area"
+            onFocusCapture={() => setReadingHistory(false)}
+            onPointerDownCapture={() => setReadingHistory(false)}
+            onKeyDownCapture={() => setReadingHistory(false)}
+        >
             {thread && empty && (
                 <h2 className="composer-welcome" dir="auto">
                     {embeddedSideChat
@@ -4162,7 +4189,7 @@ export function DesktopThread({
                             onOpenNetworkSettings={onOpenNetworkSettings}
                             onSnapshotChange={onSnapshotChange}
                             onThreadRouteUpdated={(nextRoute) => {
-                                setThread((prev) => (prev ? { ...prev, proxyRoute: nextRoute === 'inherit' ? undefined : nextRoute } : prev));
+                                setThread((prev) => (prev && prev.sessionId === sessionId ? { ...prev, proxyRoute: nextRoute === 'inherit' ? undefined : nextRoute } : prev));
                                 if (activeEngine === 'claude' && nextRoute.startsWith('node:')) {
                                     setClaudeNoticeDismissedKey(null);
                                 }

@@ -105,12 +105,20 @@ export const skillSource = z.enum([
 ]);
 export type DesktopSkillSource = z.infer<typeof skillSource>;
 
+export const marketReceipt = z.strictObject({
+    // Legacy receipts only hash file contents. Windows has no POSIX execute bit.
+    contentRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    source: z.string().max(180).regex(/^[\w-][\w.-]*\/[\w-][\w.-]*$/),
+    revision: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
 export const skillView = z.strictObject({
     id: z.string().max(128),
     name: z.string().max(80),
     description: z.string().max(1024),
     dirPath: z.string().max(4096),
     source: skillSource,
+    market: marketReceipt.optional(),
     bodyChars: z.number().int().min(0),
     enabled: z.boolean(),
     error: z.string().max(300).optional(),
@@ -223,6 +231,48 @@ export const detectMcpInstallCmd = z.strictObject({
     type: z.literal('detectMcpInstall'),
     id: z.string().min(1).max(160),
 });
+const marketSource = z.string().max(180).regex(/^[\w-][\w.-]*(?:\/[\w-][\w.-]*)?$/);
+const marketId = z.string().max(128).regex(/^[\w-][\w.-]*$/);
+export const marketEntry = z.object({
+    source: marketSource,
+    skillId: marketId,
+    name: z.string().trim().min(1).max(128),
+    installs: z.int().nonnegative(),
+    isOfficial: z.boolean().optional(),
+    weeklyInstalls: z.array(z.int().nonnegative()).max(52).optional(),
+});
+export type MarketEntry = z.infer<typeof marketEntry>;
+export const browseSkillsCmd = z.strictObject({
+    type: z.literal('browseSkills'),
+    feed: z.enum(['all-time', 'trending', 'hot']),
+    query: z.string().trim().max(160).refine(q => q.length !== 1),
+    page: z.int().min(0).max(10_000),
+});
+export type BrowseSkills = Omit<z.infer<typeof browseSkillsCmd>, 'type'>;
+export const previewSkillCmd = z.strictObject({
+    type: z.literal('previewSkill'),
+    source: marketSource,
+    skillId: marketId,
+    projectId: projectId.optional(),
+});
+export const installSkillCmd = z.strictObject({
+    type: z.literal('installSkill'),
+    replaceRevision: marketReceipt.shape.revision.optional(),
+    token: z.uuid(),
+    projectId: projectId.optional(),
+    scope: z.enum(['project', 'global']),
+});
+export const skillPreview = z.strictObject({
+    status: z.literal('skillPreview'),
+    revision: marketReceipt.shape.revision,
+    token: z.uuid(),
+    name: z.string().max(64),
+    content: z.string().max(1_000_000).refine(value => new TextEncoder().encode(value).length <= 1_000_000),
+    files: z.array(z.string().max(1024)).max(2048),
+    bytes: z.int().nonnegative(),
+});
+export type SkillPreview = z.infer<typeof skillPreview>;
+
 export const listSkillsCmd = z.strictObject({
     type: z.literal('listSkills'),
     projectId: projectId.optional(),
@@ -250,7 +300,7 @@ export const saveSkillCmd = z.strictObject({
     type: z.literal('saveSkill'),
     projectId: projectId.optional(),
     dirPath: z.string().min(1).max(4096),
-    content: z.string().max(200_000),
+    content: z.string().max(1_000_000).refine(value => new TextEncoder().encode(value).length <= 1_000_000),
 });
 export const deleteSkillCmd = z.strictObject({
     type: z.literal('deleteSkill'),
@@ -311,6 +361,7 @@ export const ecosystemCommands = [
     restartMcpServerCmd,
     loadMcpMarketplaceCmd,
     detectMcpInstallCmd,
+    browseSkillsCmd, previewSkillCmd, installSkillCmd,
     listSkillsCmd,
     toggleSkillCmd,
     createSkillCmd,
@@ -329,6 +380,16 @@ export const ecosystemCommands = [
 ] as const;
 
 export const ecosystemReplies = [
+    skillPreview,
+    z.strictObject({
+        status: z.literal('skillCatalog'),
+        entries: z.array(marketEntry).max(500),
+        hasMore: z.boolean(),
+    }),
+    z.strictObject({
+        status: z.literal('skillMarketError'),
+        reason: z.enum(['marketNetwork', 'marketMissing', 'marketConflict', 'marketInvalid', 'marketChanged', 'marketStorage', 'marketRateLimit']),
+    }),
     z.strictObject({
         status: z.literal('mcpState'),
         servers: z.array(mcpServerView).max(128),
@@ -349,18 +410,18 @@ export const ecosystemReplies = [
     }),
     z.strictObject({
         status: z.literal('skillsState'),
-        skills: z.array(skillView).max(64),
+        skills: z.array(skillView),
     }),
     z.strictObject({
         status: z.literal('skillCreated'),
         dirPath: z.string().max(4096),
         filePath: z.string().max(4096),
-        skills: z.array(skillView).max(64),
+        skills: z.array(skillView),
     }),
     z.strictObject({
         status: z.literal('skillContent'),
         dirPath: z.string().max(4096),
-        content: z.string().max(200_000),
+        content: z.string().max(1_000_000).refine(value => new TextEncoder().encode(value).length <= 1_000_000),
     }),
     z.strictObject({
         status: z.literal('instructionsState'),

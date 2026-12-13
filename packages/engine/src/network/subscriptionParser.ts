@@ -561,7 +561,7 @@ function parseShadowsocksUri(line: string, seenIds: Set<string>): NormalizedProx
         try {
             const parsedHost = new URL(`http://${hostPort}`);
             server = sanitizeText(parsedHost.hostname.replace(/^\[|\]$/g, ''), 255);
-            port = validPort(parsedHost.port);
+            port = validPort(parsedHost.port || (/:0*80$/.test(hostPort) ? '80' : ''));
         } catch {
             return { error: 'Invalid host:port in ss://' };
         }
@@ -578,7 +578,7 @@ function parseShadowsocksUri(line: string, seenIds: Set<string>): NormalizedProx
         try {
             const parsedHost = new URL(`http://${hostPort}`);
             server = sanitizeText(parsedHost.hostname.replace(/^\[|\]$/g, ''), 255);
-            port = validPort(parsedHost.port);
+            port = validPort(parsedHost.port || (/:0*80$/.test(hostPort) ? '80' : ''));
         } catch {
             return { error: 'Invalid host:port in legacy ss://' };
         }
@@ -732,7 +732,8 @@ function parseDirectProxyUri(line: string, seenIds: Set<string>): NormalizedProx
         return { error: 'Invalid proxy URI' };
     }
     const server = sanitizeText(u.hostname.replace(/^\[|\]$/g, ''), 255);
-    const port = validPort(u.port || (isHttps ? '443' : isSocks ? '1080' : '8080'));
+    const explicitPort = /:(\d+)$/.exec(line.split(/[/?#]/)[2]?.split('@').at(-1) ?? '')?.[1];
+    const port = validPort(u.port || explicitPort || (isHttps ? '443' : isSocks ? '1080' : '8080'));
     if (!server || !port) return { error: 'Missing host or port in proxy URI' };
     if (isPrivateOrLoopbackHost(server)) return { error: `Blocked private proxy server '${server}'` };
 

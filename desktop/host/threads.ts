@@ -1,3 +1,5 @@
+import { effectiveHermesTurns } from '../../packages/engine/src/local/hermesTranscript';
+import { parseHermesPrompt } from '../../packages/engine/src/local/hermesTranscript';
 import { parseTaskListArgs, taskListProgress, type TaskListItem } from '../../packages/engine/src/taskList';
 import { clampModeToLimit, isModeWithinLimit, type ApiModeLimit } from '../shared/api-contracts';
 import { randomUUID } from 'node:crypto';
@@ -68,6 +70,7 @@ import {
 import {
     classifyGeoBlockRotatableError,
     classifyOpenCodeRotatableError,
+    openCodeReputationKey,
 } from '../../packages/engine/src/network/smartHunter';
 import { filterToolsForSubagent, type SubagentDefinition } from '../../packages/engine/src/subagents';
 import { FileCoordinatorStore } from '../../packages/engine/src/sessions/store';
@@ -109,7 +112,7 @@ import {
 } from '../shared/workflow-contracts';
 import { outputLimit } from '../shared/thread-limits';
 import {
-    composerModelSelection, queuedTurnItem, threadMessage, threadPageSize, type ComposerModelSelection,
+    turnMode, composerModelSelection, queuedTurnItem, threadMessage, threadPageSize, type ComposerModelSelection,
     threadForkOrigin, type EditReceipt, type MessageStatus, type PendingApprovalBatch, type PendingAttentionItem,
     type PendingQuestionBatch, type PendingSecretRequest, type PromptSuggestion, type ProposedPlan, type QueuedTurnItem,
     type ServiceEventPayload, type SubagentAttribution, type ThreadCommand, type ThreadGoal, type ThreadLimitRecovery, type ThreadNavigation,
@@ -137,6 +140,8 @@ import {
     getActiveNetworkConfig,
     getMihomoManager,
     isBuiltInProxyActive,
+    resolveScopedThreadRoute,
+    isIranianDirectTarget,
 } from './network-policy';
 import type { PullRequestManager } from './pr-manager';
 import { EditConflict } from './project-edit';
@@ -235,10 +240,7 @@ export function resolveNativeOpenCodeRouteNode(
             ? { nodeId: pinned.id, nodeName: pinned.name, effectiveRoute }
             : { effectiveRoute };
     }
-    if (
-        effectiveRoute === 'opencode-smart'
-        || (builtinCfg.opencodeSmartRotation && (effectiveRoute === 'auto' || effectiveRoute === 'proxy' || effectiveRoute === 'fastest'))
-    ) {
+    if (effectiveRoute === 'opencode-smart') {
         const ocNode = mihomo.getActiveOpenCodeNode();
         return ocNode ? { nodeId: ocNode.id, nodeName: ocNode.name, effectiveRoute } : { effectiveRoute };
     }
@@ -287,6 +289,7 @@ const worktreeMapSchema = z.record(z.uuid(), z.strictObject({
 }));
 
 interface ThreadMetaEntry {
+    externalOrigin?: boolean;
     lastCompletedRun?: { id: string; status: MessageStatus };
     lastReadRunId?: string;
     pinnedAt?: number;
@@ -296,11 +299,13 @@ interface ThreadMetaEntry {
     forkedFrom?: z.infer<typeof threadForkOrigin>;
     sideChatOf?: { sessionId: string; title: string };
     proxyRoute?: ProxyRouteSpec;
+    defaultMode?: TurnMode;
     composerModel?: ComposerModelSelection;
     pendingQueued?: QueuedTurnItem[];
 }
 
 const threadMetaMapSchema = z.record(z.uuid(), z.strictObject({
+    externalOrigin: z.boolean().optional(),
     lastCompletedRun: z.strictObject({ id: z.uuid(), status: z.enum(['complete', 'stopped', 'failed', 'interrupted']) }).optional(),
     lastReadRunId: z.uuid().optional(),
     pinnedAt: z.number().int().min(0).optional(),
@@ -313,6 +318,7 @@ const threadMetaMapSchema = z.record(z.uuid(), z.strictObject({
         title: z.string().max(128),
     }).optional(),
     proxyRoute: proxyRouteSpecSchema.optional(),
+    defaultMode: turnMode.optional(),
     composerModel: composerModelSelection.optional(),
     pendingQueued: z.array(queuedTurnItem).max(16).optional(),
 }));
@@ -351,6 +357,7 @@ interface ActiveTurn {
     mode: ExecutionMode;
     engineId: DesktopEngineId;
     externalOrigin?: boolean;
+    proxyRoute?: ProxyRouteSpec;
     handoffContext?: string;
     fallbackNotice?: string;
     nativeSessionId?: string;
@@ -506,10 +513,11 @@ function buildThreadSnapshot(
         serviceTier?: CliServiceTier;
     },
 ): ThreadSnapshot {
+    const hermesContexts = effectiveHermesTurns(snapshot?.uiHistory ?? []);
     const messages = (snapshot?.uiHistory ?? []).slice(-40).flatMap((raw) => {
         const parsed = storedMessage.safeParse(raw);
         if (!parsed.success) return [];
-        const message = { ...parsed.data };
+        const message = { ...parsed.data, ...(hermesContexts.get(parsed.data.id) && { hermes: hermesContexts.get(parsed.data.id) }) };
         delete message.checkpoint;
         delete message.checkpoints;
         if (message.edit && ['pending', 'approved', 'restoring'].includes(message.edit.state)) {
@@ -549,6 +557,8 @@ function buildThreadSnapshot(
         ...(meta?.forkedFrom ? { forkedFrom: meta.forkedFrom } : {}),
         ...(meta?.sideChatOf ? { sideChatOf: meta.sideChatOf } : {}),
         ...(meta?.proxyRoute ? { proxyRoute: meta.proxyRoute } : {}),
+        ...(active?.externalOrigin || meta?.externalOrigin ? { externalOrigin: true } : {}),
+        ...(meta?.defaultMode ? { defaultMode: meta.defaultMode } : {}),
         ...(meta?.composerModel ? { composerModel: meta.composerModel } : {}),
         ...(childSessionCount && childSessionCount > 0 ? { childSessionCount } : {}),
         ...(extras?.promptSuggestion !== undefined ? { promptSuggestion: extras.promptSuggestion } : {}),
@@ -595,7 +605,8 @@ async function readAgentsRules(workspace: string): Promise<string> {
 
 export class Threads {
     private readonly active = new Map<string, ActiveTurn>();
-    private readonly starting = new Map<string, { workspaceIdentity: string; mode: TurnMode }>();
+    private readonly threadPages = new Map<string, { projectId: string; selected: string | null; active: string | null; sessions: ThreadSummary[]; expires: number }>();
+    private readonly starting = new Map<string, ActiveTurn>();
     private readonly checkoutLeases = new Map<string, string>();
     private readonly sessionGrants = new Map<string, Set<string>>();
     private readonly sessionTaskLists = new Map<string, TaskListItem[]>();
@@ -620,6 +631,7 @@ export class Threads {
         commandContext: ActiveTurn['commandContext'];
         engineId: DesktopEngineId;
         mode: TurnMode;
+        externalOrigin?: boolean;
     }>();
     private readonly limitRecoveryTimers = new Map<string, NodeJS.Timeout>();
     private readonly unsubscribeJobs: () => void;
@@ -890,11 +902,28 @@ export class Threads {
         }
     }
 
-    private async saveProjectWorktrees(projectId: string, map: Record<string, WorktreeBinding>): Promise<void> {
-        this.worktreesByProject.set(projectId, map);
-        const dir = path.join(this.directory, 'projects', projectId);
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        await writeFile(this.worktreeFile(projectId), JSON.stringify(map, null, 2), { mode: 0o600 });
+    private readonly worktreeWrites = new Map<string, Promise<void>>();
+
+    private async updateProjectWorktrees(projectId: string, update: (map: Record<string, WorktreeBinding>) => void) {
+        const previous = this.worktreeWrites.get(projectId) ?? Promise.resolve();
+        const write = previous.catch(() => undefined).then(async () => {
+            const map = { ...await this.loadProjectWorktrees(projectId) };
+            update(map);
+            const file = this.worktreeFile(projectId);
+            const temp = `${file}.${randomUUID()}.tmp`;
+            await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+            try {
+                await writeFile(temp, JSON.stringify(worktreeMapSchema.parse(map), null, 2), { mode: 0o600 });
+                await renameWithRetry(temp, file);
+                this.worktreesByProject.set(projectId, map);
+            } finally {
+                await rm(temp, { force: true }).catch(() => undefined);
+            }
+        });
+        this.worktreeWrites.set(projectId, write);
+        try { await write; } finally {
+            if (this.worktreeWrites.get(projectId) === write) this.worktreeWrites.delete(projectId);
+        }
     }
 
     private cachedWorktree(projectId: string, sessionId?: string | null): WorktreeBinding | undefined {
@@ -922,9 +951,7 @@ export class Threads {
     }
 
     async bindThreadWorktree(projectId: string, sessionId: string, worktreePath: string, branch: string): Promise<void> {
-        const map = await this.loadProjectWorktrees(projectId);
-        const next = { ...map, [sessionId]: { path: worktreePath, branch } };
-        await this.saveProjectWorktrees(projectId, next);
+        await this.updateProjectWorktrees(projectId, map => { map[sessionId] = { path: worktreePath, branch }; });
         // Retire any warm native CLI sessions previously bound to the old checkout.
         await this.cliSessions.invalidateThreadSessions(sessionId).catch(() => undefined);
         const live = this.active.get(sessionId);
@@ -939,21 +966,17 @@ export class Threads {
     }
 
     async unbindWorktree(projectId: string, worktreePath: string): Promise<void> {
-        const map = await this.loadProjectWorktrees(projectId);
         const target = path.resolve(worktreePath);
         let changed = false;
-        const next: Record<string, WorktreeBinding> = {};
-        for (const [sid, binding] of Object.entries(map)) {
-            if (path.resolve(binding.path) === target) {
-                changed = true;
-            } else {
-                next[sid] = binding;
+        await this.updateProjectWorktrees(projectId, map => {
+            for (const [sid, binding] of Object.entries(map)) {
+                if (path.resolve(binding.path) === target) {
+                    changed = true;
+                    delete map[sid];
+                }
             }
-        }
-        if (changed) {
-            await this.saveProjectWorktrees(projectId, next);
-            this.emit({ type: 'threadsChanged', projectId });
-        }
+        });
+        if (changed) this.emit({ type: 'threadsChanged', projectId });
     }
 
     isCheckoutBusy(cwd: string): boolean {
@@ -1053,6 +1076,27 @@ export class Threads {
         }).catch(() => undefined);
     }
 
+    async inheritedThreadRoute(
+        project: ProjectedProject, sessionId: string,
+        connection: (id?: string) => Promise<{ endpoint: string; model: string } | undefined>,
+    ): Promise<ProxyRouteSpec> {
+        const selection = (await this.loadProjectThreadMeta(project.id))[sessionId]?.composerModel;
+        const config = await this.getEngineConfig?.() ?? defaultEngineConfig;
+        const snap = selection ? undefined : await this.storeFor(project.id).load(sessionId);
+        const engineId = selection?.engineId ?? (snap?.uiHistory.length ? snap.engineSession?.engineId : undefined) ?? config.activeEngine;
+        if (engineId === 'claude') return 'direct';
+        const target = engineId === 'xratu' ? await connection(selection?.connectionId) : undefined;
+        const endpoint = target?.endpoint ?? '';
+        const model = selection?.model ?? target?.model ?? (engineId === 'opencode' ? config.cliModels?.opencode : undefined);
+        if (target) await this.catalogStore?.ensureLoaded();
+        const free = target && model ? this.resolveRuntimeModelMeta({
+            endpoint, model, prefs: await this.getDesktopPrefs?.() ?? defaultDesktopPrefs,
+        }).free : undefined;
+        return resolveScopedThreadRoute(endpoint, normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin), {
+            isOpenCode: isOpenCodeFreeModel({ engineId, model, endpoint, free, opencodeFreeOnly: config.opencodeFreeOnly }),
+        });
+    }
+
     async setThreadProxyRoute(
         project: ProjectedProject,
         sessionId: string,
@@ -1063,7 +1107,7 @@ export class Threads {
         if (!snap || snap.workspace !== project.path) {
             return { status: 'error', code: 'invalidRequest' };
         }
-        const meta = this.cachedThreadMeta(project.id, sessionId);
+        const meta = (await this.loadProjectThreadMeta(project.id))[sessionId];
         const engineCfg = this.getEngineConfig ? await this.getEngineConfig().catch(() => defaultEngineConfig) : defaultEngineConfig;
         const effectiveEngine = meta?.composerModel?.engineId
             ?? (snap.uiHistory.length > 0 ? snap.engineSession?.engineId : undefined)
@@ -1186,6 +1230,7 @@ export class Threads {
                     [],
                     current.commandContext.apiStyle,
                     current.commandContext.auth,
+                    current.externalOrigin ? { externalOrigin: true } : undefined,
                 ).catch(() => undefined);
             })();
         }, delayMs);
@@ -1258,6 +1303,10 @@ export class Threads {
         return false;
     }
 
+    hasActiveProject(projectId: string): boolean {
+        return !!this.activeForProject(projectId) || [...this.starting.values()].some(turn => turn.projectId === projectId);
+    }
+
     private activeForProject(projectId: string, sessionId?: string | null): ActiveTurn | undefined {
         if (sessionId) {
             const turn = this.active.get(sessionId);
@@ -1282,6 +1331,7 @@ export class Threads {
                     sessionId: run.snapshot.sessionId,
                     threadTitle: title.slice(0, 128),
                     runId: run.id,
+                    ...(run.externalOrigin ? { externalOrigin: true } : {}),
                     editId: summary.editId,
                     file: summary.file,
                     createdAt: pending.createdAt,
@@ -1303,6 +1353,7 @@ export class Threads {
                     threadTitle: title.slice(0, 128),
                     runId: run.id,
                     editId: pendingSecret.request.requestId,
+                    ...(run.externalOrigin ? { externalOrigin: true } : {}),
                     file: pendingSecret.request.label.slice(0, 200),
                     createdAt: pendingSecret.request.createdAt,
                     kind: 'secret',
@@ -1571,21 +1622,45 @@ export class Threads {
     async navigate(
         project: ProjectedProject,
         command: Exclude<ThreadNavigation, { type: 'searchThreads' }>,
+        preparedWorktree?: { worktreePath: string; branch: string },
     ): Promise<Reply | { sessionId: string } | { deletedSessionId: string; nextSessionId?: string }> {
         const workspace = project.path;
         const selected = project.sessionId;
         const store = this.storeFor(command.projectId);
         if (command.type === 'newThread') {
-            if (selected && !this.active.has(selected)) {
+            if (command.select !== false && selected && !this.active.has(selected)) {
                 const existing = await store.load(selected);
                 const meta = (await this.loadProjectThreadMeta(project.id))[selected];
-                if (existing && existing.workspace === workspace && existing.uiHistory.length === 0 && !existing.renamed && !meta?.composerModel) {
+                if (existing && existing.workspace === workspace && existing.uiHistory.length === 0 && !existing.renamed && !meta?.composerModel
+                    && !project.modelOverride && !project.defaultCli && meta?.defaultMode === project.defaultMode
+                    && project.defaultWorkspace !== 'worktree') {
                     return { sessionId: selected };
                 }
             }
-            const created = await store.create(workspace, 'xratu');
+            const created = await store.create(workspace, 'xratu', async id => {
+                if (preparedWorktree) {
+                    await this.updateProjectWorktrees(project.id, map => {
+                        map[id] = { path: preparedWorktree.worktreePath, branch: preparedWorktree.branch };
+                    });
+                }
+                if (command.select !== false && (project.defaultMode || project.modelOverride || project.defaultCli)) {
+                    await this.updateThreadMeta(project.id, id, meta => ({
+                        ...meta,
+                        defaultMode: project.defaultMode ?? 'full',
+                        ...(project.modelOverride && { composerModel: { engineId: 'xratu', ...project.modelOverride } }),
+                        ...(project.defaultCli && { composerModel: project.defaultCli }),
+                    }));
+                }
+            });
             this.emit({ type: 'threadsChanged', projectId: command.projectId });
             return { sessionId: created.id };
+        }
+        if (command.type === 'listThreads' && command.snapshotId) {
+            const page = this.threadPages.get(command.snapshotId);
+            if (!page || page.projectId !== project.id || page.expires < Date.now()) return { status: 'error', code: 'invalidRequest' };
+            const end = command.offset + threadPageSize;
+            return { status: 'threads', projectId: project.id, snapshotId: command.snapshotId, selected: page.selected,
+                active: page.active, sessions: page.sessions.slice(command.offset, end), nextOffset: page.sessions.length > end ? end : null };
         }
         const sessions = await store.list(workspace);
         if (command.type === 'listThreads') {
@@ -1595,7 +1670,7 @@ export class Threads {
             const metaMap = await this.loadProjectThreadMeta(command.projectId);
             const now = Date.now();
             const visibleSessions = sessions.filter(({ id }) => !metaMap[id]?.sideChatOf);
-            const enriched = await Promise.all(visibleSessions.map(async ({ id, title, createdAt, updatedAt, engineId, model, renamed, messageCount, enginesUsed, lastAssistantStatus }) => {
+            const enriched = await Promise.all(visibleSessions.map(async ({ id, title, hermes, createdAt, updatedAt, engineId, model, renamed, messageCount, enginesUsed, lastAssistantStatus }) => {
                 const live = this.active.get(id);
                 const wt = wtMap[id];
                 const meta = metaMap[id];
@@ -1638,6 +1713,7 @@ export class Threads {
                     id,
                     projectId: command.projectId,
                     title: title.slice(0, 128),
+                    ...(hermes && { hermes: true }),
                     createdAt,
                     updatedAt,
                     engineId: resolvedEngine,
@@ -1670,8 +1746,13 @@ export class Threads {
                 if (aPin !== bPin) return bPin - aPin;
                 return b.createdAt - a.createdAt || a.id.localeCompare(b.id);
             });
+            const snapshotId = randomUUID();
+            for (const [key, page] of this.threadPages) if (page.expires < Date.now()) this.threadPages.delete(key);
+            while (this.threadPages.size >= 64) this.threadPages.delete(this.threadPages.keys().next().value!);
+            this.threadPages.set(snapshotId, { projectId: project.id, selected: selected ?? enriched[0]?.id ?? null,
+                active: projectActive?.snapshot.sessionId ?? null, sessions: enriched, expires: Date.now() + 300_000 });
             return {
-                status: 'threads',
+                status: 'threads', snapshotId,
                 projectId: command.projectId,
                 selected: selected ?? enriched[0]?.id ?? null,
                 active: projectActive?.snapshot.sessionId ?? null,
@@ -2036,7 +2117,7 @@ export class Threads {
                 ...(runtimeMeta.contextWindow ? { contextWindow: runtimeMeta.contextWindow } : {}),
                 ...(runtimeMeta.maxOutputLimit ? { maxOutputLimit: runtimeMeta.maxOutputLimit } : {}),
                 fetch: modelTransport(target.endpoint, !!target.key, {
-                    routeResolver: () => this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                    routeResolver: () => opts.parentRun?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                 }),
             };
         };
@@ -2122,7 +2203,7 @@ export class Threads {
                 };
             },
             runNative: (assignment) => runNativeSubagent(assignment, this.directory, engineCfg,
-                this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                opts.parentRun?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                 assignment.source.worktreePath ?? opts.workspace,
                 this.resolveAntigravityAuth),
             onSessions: (sessions: ChildSession[]) => {
@@ -2139,6 +2220,7 @@ export class Threads {
                 if (slot) slot.latest = sessions;
                 this.emit({
                     type: 'childSessionsChanged',
+                    externalOrigin: parent?.externalOrigin ?? this.cachedThreadMeta(project.id, sessionId)?.externalOrigin ?? false,
                     projectId: project.id,
                     sessionId,
                     sessions: this.toChildViews(sessions),
@@ -2268,7 +2350,7 @@ export class Threads {
                         sessionId,
                         callId: call.id,
                         readTracker: tracker,
-                        threadProxyRoute: this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                        threadProxyRoute: opts.parentRun?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                         allowBackground: false,
                         onOutput,
                         signal: childSignal,
@@ -2486,6 +2568,7 @@ export class Threads {
                     id: item.id,
                     projectId: project.id,
                     title: item.title.slice(0, 128),
+                    ...(item.hermes && { hermes: true }),
                     updatedAt: item.updatedAt,
                     createdAt: item.createdAt,
                     enginesUsed: live ? [...engines.filter(engine => engine !== live.engineId), live.engineId] : engines,
@@ -2507,6 +2590,7 @@ export class Threads {
         apiStyle?: ApiStyle,
         authContext?: ThreadAuthContext,
         external?: { readonly modeLimit: ApiModeLimit },
+        admissionSignal?: AbortSignal,
     ): Promise<Reply> {
         try {
             const { projectId } = command;
@@ -2541,7 +2625,7 @@ export class Threads {
             }
 
             if (command.type === 'stopTurn') {
-                const turn = this.active.get(command.sessionId);
+                const turn = this.active.get(command.sessionId) ?? this.starting.get(command.sessionId);
                 if (!turn || turn.projectId !== projectId || turn.id !== command.runId) {
                     return { status: 'error', code: 'invalidRequest' };
                 }
@@ -3139,6 +3223,7 @@ export class Threads {
                 sessionId: snapshot.sessionId,
             }, userText, textFile?.metadata, key, [], apiStyle, authContext, {
                 externalOrigin: Boolean(external),
+                admissionSignal,
             });
         } catch (err) {
             const raw = err instanceof Error ? err.message : String(err ?? '');
@@ -3159,7 +3244,7 @@ export class Threads {
         initialQueued: QueuedTurnItem[] = [],
         apiStyle?: ApiStyle,
         authContext?: ThreadAuthContext,
-        extra?: { codexNativeReview?: ActiveTurn['codexNativeReview']; externalOrigin?: boolean },
+        extra?: { codexNativeReview?: ActiveTurn['codexNativeReview']; externalOrigin?: boolean; admissionSignal?: AbortSignal },
     ): Promise<Reply> {
         const createdAt = Date.now();
         // Clear any stale Tab prompt suggestion and pending limit auto-resume as soon as a new turn launches.
@@ -3267,6 +3352,8 @@ export class Threads {
                     id: command.runId,
                     role: 'user',
                     content: command.prompt,
+                    // Extract before history bounding can cut the JSON envelope.
+                    ...(extra?.externalOrigin && { hermes: parseHermesPrompt(command.prompt) }),
                     status: 'complete',
                     createdAt,
                     image,
@@ -3285,6 +3372,7 @@ export class Threads {
             mode: command.mode,
             engineId: activeEngine,
             ...(extra?.externalOrigin ? { externalOrigin: true } : {}),
+            ...(command.proxyRoute !== undefined ? { proxyRoute: command.proxyRoute } : {}),
             ...(command.fastMode !== undefined ? { fastMode: command.fastMode } : this.threadFastMode.has(accepted.sessionId) ? { fastMode: this.threadFastMode.get(accepted.sessionId) } : {}),
             ...(command.serviceTier ? { serviceTier: command.serviceTier } : this.threadServiceTier.has(accepted.sessionId) ? { serviceTier: this.threadServiceTier.get(accepted.sessionId) } : {}),
             ...(extra?.codexNativeReview ? { codexNativeReview: extra.codexNativeReview } : {}),
@@ -3332,20 +3420,46 @@ export class Threads {
             || (run.mode !== 'plan' && this.hasCheckoutWriter(run.workspaceIdentity))) {
             return { status: 'error', code: 'turnBusy' };
         }
+        if (extra?.admissionSignal?.aborted) return { status: 'error', code: 'invalidRequest' };
+        if (activeEngine === 'claude' && command.proxyRoute && isClaudeAutoSwitchRoute(command.proxyRoute)) return { status: 'error', code: 'invalidRequest' };
         this.starting.set(accepted.sessionId, run);
+        const cancelAdmission = () => run.abort.abort();
+        extra?.admissionSignal?.addEventListener('abort', cancelAdmission, { once: true });
+        let prior: ThreadMetaEntry | undefined;
+        let admitted = false;
         try {
+            await this.updateThreadMeta(project.id, accepted.sessionId, meta => {
+                prior = { ...meta };
+                delete meta.settledAt;
+                if (extra?.externalOrigin) meta.externalOrigin = true;
+                else delete meta.externalOrigin;
+                return meta;
+            });
             const savedMeta = await store.save(accepted.sessionId, accepted);
             if (!savedMeta) return { status: 'error', code: 'storageUnavailable' };
+            admitted = true;
             accepted.title = savedMeta.meta.title;
-            if (this.cachedThreadMeta(project.id, accepted.sessionId)?.settledAt) {
-                await this.updateThreadMeta(project.id, accepted.sessionId, meta => {
-                    delete meta.settledAt;
-                    return meta;
-                }).catch(() => undefined);
+            if (run.abort.signal.aborted) {
+                delete accepted.pendingTurn;
+                accepted.uiHistory.push({ id: command.runId, role: 'assistant', content: '', createdAt, status: 'stopped' });
+                await store.save(accepted.sessionId, accepted);
+                this.emitThreadState(project.id, accepted);
+                this.emit({ type: 'threadsChanged', projectId: project.id });
+                return this.projection(project.id, accepted);
             }
             this.active.set(accepted.sessionId, run);
         } finally {
-            this.starting.delete(accepted.sessionId);
+            extra?.admissionSignal?.removeEventListener('abort', cancelAdmission);
+            try {
+                if (!admitted && prior) {
+                    const previous = prior;
+                    await this.updateThreadMeta(project.id, accepted.sessionId, meta => ({
+                        ...meta, externalOrigin: previous.externalOrigin, settledAt: meta.settledAt ?? previous.settledAt,
+                    }));
+                }
+            } finally {
+                this.starting.delete(accepted.sessionId);
+            }
         }
         this.emitThreadState(project.id, accepted, run);
         this.emit({ type: 'threadsChanged', projectId: project.id });
@@ -5128,11 +5242,17 @@ export class Threads {
         }
 
         if (PROXY_ALL_TOOLS.has(call.name)) {
+            const useOpenCodeCli = run.engineId === 'opencode';
+            const currentIsOpenCode = isOpenCodeFreeModel({
+                engineId: run.engineId, model: run.commandContext.model, endpoint: run.commandContext.endpoint,
+            });
+            const model = currentIsOpenCode ? run.commandContext.model : 'big-pickle';
+            const key = openCodeReputationKey(model, useOpenCodeCli);
             const mihomo = getMihomoManager();
             try {
                 if (call.name === 'proxy_status') {
                     const st = mihomo?.getStatus();
-                    const threadRoute = this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                    const threadRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit';
                     if (!st) {
                         const netCfg = getActiveNetworkConfig();
                         return finishWithPostHook({
@@ -5144,7 +5264,9 @@ export class Threads {
                             }, null, 2),
                         });
                     }
-                    const enabledNodes = st.nodes.filter((n) => n.enabled);
+                    const enabledNodes = st.nodes.filter((n) => n.enabled).map(n => ({
+                        opencodeStatus: n.opencodeModels?.[key]?.status ?? 'unknown',
+                    }));
                     const cleanCount = enabledNodes.filter((n) => n.opencodeStatus === 'clean').length;
                     const limitedCount = enabledNodes.filter((n) => n.opencodeStatus === 'rate_limited').length;
                     const deadCount = enabledNodes.filter((n) => n.opencodeStatus === 'dead').length;
@@ -5187,6 +5309,8 @@ export class Threads {
                     const now = Date.now();
                     const filtered = st.nodes
                         .filter((n) => n.enabled)
+                        .map(n => ({ ...n, opencodeStatus: n.opencodeModels?.[key]?.status ?? 'unknown',
+                            cooldownUntil: n.opencodeModels?.[key]?.cooldownUntil ?? null }))
                         .filter((n) => !queryFilter || `${n.name} ${n.region} ${n.protocol}`.toLowerCase().includes(queryFilter))
                         .filter((n) => !onlyCleanOpenCode || n.opencodeStatus === 'clean')
                         .filter((n) => !regionFilter || n.region.toUpperCase() === regionFilter)
@@ -5215,14 +5339,12 @@ export class Threads {
                     const nodeIds = Array.isArray(call.arguments.node_ids)
                         ? call.arguments.node_ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
                         : undefined;
-                    const limit = Math.max(1, Math.min(40, Math.floor(Number(call.arguments.limit) || 12)));
-                    const st = await mihomo.testNodes({ nodeIds, target, limit });
+                    const st = await mihomo.testNodes({ nodeIds, target, model, useOpenCodeCli, signal });
                     const summary = st.nodes
-                        .filter((n) => n.enabled && (nodeIds ? nodeIds.includes(n.id) : n.testedAt !== null))
+                        .filter((n) => st.probes?.some(probe => probe.id === n.id))
                         .sort((a, b) => (a.latencyMs ?? 99_999) - (b.latencyMs ?? 99_999))
-                        .slice(0, limit)
-                        .map((n) => ({ id: n.id, name: n.name, region: n.region, latencyMs: n.latencyMs, opencodeStatus: n.opencodeStatus }));
-                    return finishWithPostHook({ output: JSON.stringify({ target, tested: summary.length, results: summary }, null, 2) });
+                        .map((n) => ({ id: n.id, name: n.name, region: n.region, latencyMs: n.latencyMs, opencodeStatus: n.opencodeModels?.[key]?.status ?? 'unknown' }));
+                    return finishWithPostHook({ output: JSON.stringify({ target, tested: st.probes?.length ?? 0, results: summary, probes: st.probes ?? [] }, null, 2) });
                 }
 
                 if (call.name === 'proxy_set_thread_route') {
@@ -5259,10 +5381,12 @@ export class Threads {
                     const outcome = await mihomo.huntWorkingNode({
                         target,
                         reason: 'manual',
-                        endpoint: targetUrl || run.commandContext.endpoint,
-                        model: run.commandContext.model,
-                        apiKey: run.commandContext.key,
-                        apiStyle: run.commandContext.apiStyle,
+                        endpoint: target === 'opencode'
+                            ? (currentIsOpenCode && !useOpenCodeCli ? run.commandContext.endpoint : undefined)
+                            : targetUrl || run.commandContext.endpoint,
+                        model, useOpenCodeCli,
+                        ...(target === 'opencode' && currentIsOpenCode && !useOpenCodeCli
+                            ? { apiKey: run.commandContext.key, apiStyle: run.commandContext.apiStyle } : {}),
                         sessionId: run.snapshot.sessionId,
                         threadId: run.snapshot.sessionId,
                         applyToGroup: false,
@@ -5368,7 +5492,7 @@ export class Threads {
             sessionId: run.snapshot.sessionId,
             callId: call.id,
             readTracker,
-            threadProxyRoute: this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit',
+            threadProxyRoute: run.proxyRoute ?? this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit',
             allowBackground: opts?.allowBackground ?? true,
             waitForBackground: wait => this.waitForWork(run, call.id, signal, wait),
             onFileRead: (rel) => {
@@ -5818,9 +5942,16 @@ export class Threads {
                         opencodeFreeOnly: engineCfg.opencodeFreeOnly,
                     });
                     const builtinPre = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
-                    const savedRoute = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                    const savedRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
                     const threadRoute = isOpenCodeFreeCliTurn && savedRoute === 'inherit' ? builtinPre.opencodeFreeThreadRoute : savedRoute;
                     const mihomoPre = isOpenCodeFreeCliTurn && isBuiltInProxyActive() ? getMihomoManager() : undefined;
+                    signal.throwIfAborted();
+                    const configuredRoute = threadRoute === 'inherit' ? builtinPre.foreignThreadRoute : threadRoute;
+                    const manager = getMihomoManager();
+                    if (getActiveNetworkConfig().proxyMode === 'builtin' && configuredRoute !== 'direct'
+                        && !(cliId === 'claude' && threadRoute === 'inherit')) {
+                        if (!manager || !await manager.ensureCoreRunning()) throw new Error('The selected built-in proxy route could not start');
+                    }
                     signal.throwIfAborted();
                     const cliEnv: NodeJS.ProcessEnv = {
                         ...buildProxyEnvForSubprocess(threadRoute, process.env, {
@@ -5840,6 +5971,7 @@ export class Threads {
                     cliAttemptSignal = attemptAbort.signal;
                     const forwardOuterAbort = () => attemptAbort.abort();
                     signal.addEventListener('abort', forwardOuterAbort, { once: true });
+                    if (signal.aborted) forwardOuterAbort();
                     const interruptForSteer = () => {
                         if (!nativeTurnStarted || !run.nativeSessionId || runningCliTools.size || cliBridgeCalls || run.pendingApproval
                             || attemptAbort.signal.aborted || !run.queued.some(item => item.mode === 'steer')) return;
@@ -6092,10 +6224,9 @@ export class Threads {
                             if (
                                 !abortedForQuotaRotate
                                 && isOpenCodeFreeCliTurn
-                                && threadRoute !== 'direct'
+                                && threadRoute === 'opencode-smart'
                                 && cliAttempt < maxCliProxyRotations
                                 && isBuiltInProxyActive()
-                                && normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin).opencodeSmartRotation
                             ) {
                                 const retryClassified = classifyOpenCodeCliRetryError(ev.message);
                                 if (retryClassified.rotatable && (retryClassified.kind === 'rate_limited' || retryClassified.kind === 'geo_blocked' || retryClassified.kind === 'dead')) {
@@ -6296,8 +6427,6 @@ export class Threads {
                     }
                     const failedText = cliErr || (lastRes.exitCode !== 0 ? (lastRes.stderr || lastRetryErr) : '');
                     const producedOutput = run.text.length > textLenBeforeAttempt || cliToolCallCount > toolsBeforeAttempt;
-                    const netCfg = getActiveNetworkConfig();
-                    const builtinCfg = normalizeBuiltinProxyConfig(netCfg.builtin);
                     const mihomo = getMihomoManager();
                     const isTrackableOpenCodeCliFailure = isOpenCodeFreeCliTurn
                         && Boolean(failedText)
@@ -6306,7 +6435,7 @@ export class Threads {
                     if (isTrackableOpenCodeCliFailure && mihomo) {
                         const classified = classifyOpenCodeCliRetryError(failedText);
                         if (classified.rotatable && (classified.kind === 'rate_limited' || classified.kind === 'geo_blocked' || classified.kind === 'dead')) {
-                            if (threadRoute !== 'direct' && builtinCfg.opencodeSmartRotation && cliAttempt < maxCliProxyRotations) {
+                            if (threadRoute === 'opencode-smart' && cliAttempt < maxCliProxyRotations) {
                                 // Auto-rotate on free-model quota/rate limit OR regional geo-block.
                                 // Hunt silently (pill shows live finding state) and automatically
                                 // resume the thread on a clean exit IP.
@@ -6328,12 +6457,6 @@ export class Threads {
                                     signal,
                                 });
                                 if (outcome.found && outcome.nodeId) {
-                                    if (threadRoute.startsWith('node:')) {
-                                        const nextRoute: ProxyRouteSpec = outcome.nodeId === 'DIRECT'
-                                            ? 'opencode-smart'
-                                            : `node:${outcome.nodeId}`;
-                                        await this.setThreadProxyRoute(project, snapshot.sessionId, nextRoute);
-                                    }
                                     await mihomo.closeConnectionsForUserHost('opencode', 'opencode.ai');
                                     // Scope disposal to this thread's OpenCode client so unrelated concurrent OpenCode runs survive.
                                     await this.cliSessions.disposeOpenCodeClientsFor({
@@ -6355,6 +6478,7 @@ export class Threads {
                                     cliModel || 'big-pickle',
                                     classified.kind,
                                     classified.cooldownUntil,
+                                    true,
                                 );
                             }
                         }
@@ -6366,6 +6490,7 @@ export class Threads {
                             cliModel,
                             snapshot.sessionId,
                             attemptStartedAt,
+                            true,
                         );
                     }
                     break;
@@ -6696,9 +6821,29 @@ export class Threads {
                         model: target.model,
                         free: runtimeMeta.free,
                     });
+                    let attemptedRoute: ReturnType<typeof resolveNativeOpenCodeRouteNode> | undefined;
+                    let dispatchedRoute: ProxyRouteSpec = 'inherit';
+                    let requestStartedAt = 0;
                     const transport = modelTransport(target.endpoint, !!target.key, {
-                        routeResolver: () => this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit',
+                        routeResolver: () => {
+                            const route = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                            const mgr = isOpenCodeFreeNativeTurn && isBuiltInProxyActive() ? getMihomoManager() : null;
+                            attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, route,
+                                normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin)) : undefined;
+                            dispatchedRoute = route;
+                            requestStartedAt = Date.now();
+                            return route;
+                        },
                         isOpenCodeFree: isOpenCodeFreeNativeTurn,
+                        onRouteResolved: decision => {
+                            if (!isOpenCodeFreeNativeTurn) { attemptedRoute = undefined; return; }
+                            if (decision.effectiveRoute === 'direct') attemptedRoute = { nodeId: 'DIRECT', nodeName: 'Direct', effectiveRoute: 'direct' };
+                            else {
+                                const mgr = decision.usingBuiltIn ? getMihomoManager() : null;
+                                attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, dispatchedRoute,
+                                    normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin)) : undefined;
+                            }
+                        },
                     });
                     const effectiveWindow = runtimeMeta.contextWindow;
                     const contentCap = contentCapForWindow(effectiveWindow);
@@ -6752,21 +6897,21 @@ export class Threads {
                             onRotatableFailure: async (err) => {
                                 const mihomo = getMihomoManager();
                                 if (!mihomo || !isBuiltInProxyActive()) return false;
-                                const threadRoute = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                                const threadRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
                                 const builtinCfg = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
-
-                                const currentPinnedId = threadRoute.startsWith('node:') ? threadRoute.slice(5) : undefined;
-                                const currentPinnedNode = currentPinnedId ? mihomo.getNodeById(currentPinnedId) : undefined;
 
                                 // 1. OpenCode Smart Exit-IP Rotation & reputation bookkeeping (strictly for OpenCode free models)
                                 if (isOpenCodeFreeNativeTurn) {
                                     const oc = classifyOpenCodeRotatableError({ endpoint: target.endpoint, error: err });
                                     if (oc.rotatable && (oc.kind === 'rate_limited' || oc.kind === 'geo_blocked' || oc.kind === 'dead')) {
-                                        const resolved = resolveNativeOpenCodeRouteNode(mihomo, threadRoute, builtinCfg);
-                                        if (resolved.effectiveRoute !== 'direct' && builtinCfg.opencodeSmartRotation && oc.kind === 'rate_limited') {
+                                        const resolved = attemptedRoute;
+                                        if (!resolved) return false;
+                                        const current = resolveNativeOpenCodeRouteNode(mihomo, threadRoute, builtinCfg);
+                                        if (resolved.effectiveRoute === 'opencode-smart' && current.effectiveRoute === 'opencode-smart'
+                                            && current.nodeId === resolved.nodeId) {
                                             const outcome = await mihomo.huntWorkingNode({
                                                 target: 'opencode',
-                                                reason: 'opencode_limit',
+                                                reason: oc.kind === 'geo_blocked' ? 'geo_block' : oc.kind === 'dead' ? 'proxy_error' : 'opencode_limit',
                                                 endpoint: target.endpoint,
                                                 model: target.model,
                                                 apiKey: target.key,
@@ -6774,19 +6919,13 @@ export class Threads {
                                                 sessionId: snapshot.sessionId,
                                                 failedNodeId: resolved.nodeId,
                                                 failedNodeName: resolved.nodeName,
-                                                failedKind: 'rate_limited',
+                                                failedKind: oc.kind,
                                                 failedCooldownUntil: oc.cooldownUntil,
                                                 threadId: snapshot.sessionId,
                                                 signal,
                                             });
                                             if (outcome.found && outcome.nodeId) {
                                                 recordedOpenCodeFailure = false;
-                                                if (threadRoute.startsWith('node:')) {
-                                                    const nextRoute: ProxyRouteSpec = outcome.nodeId === 'DIRECT'
-                                                        ? 'opencode-smart'
-                                                        : `node:${outcome.nodeId}`;
-                                                    await this.setThreadProxyRoute(project, snapshot.sessionId, nextRoute);
-                                                }
                                                 run.authFailure = false;
                                                 run.lastHttpStatus = undefined;
                                                 return true;
@@ -6798,21 +6937,22 @@ export class Threads {
                                             await mihomo.recordOpenCodeTurnFailure(resolved.nodeId, target.model, oc.kind, oc.cooldownUntil);
                                             recordedOpenCodeFailure = true;
                                         }
-                                        if (oc.kind !== 'geo_blocked' || resolved.effectiveRoute === 'direct') {
-                                            return false;
-                                        }
                                     }
+                                    return false;
                                 }
 
-                                if (threadRoute === 'direct') return false;
+                                const scopedRoute = threadRoute === 'inherit'
+                                    ? resolveScopedThreadRoute(target.endpoint, builtinCfg, { isOpenCode: isOpenCodeFreeNativeTurn })
+                                    : threadRoute;
+                                if (scopedRoute === 'direct' || scopedRoute.startsWith('node:')) return false;
 
                                 // 2. Geo-Block Auto-Rotation (SEPARATE toggle)
                                 if (builtinCfg.geoBlockAutoRotation) {
                                     const geo = classifyGeoBlockRotatableError({ endpoint: target.endpoint, error: err });
                                     if (geo.rotatable) {
                                         const status = mihomo.getStatus();
-                                        const failedId = currentPinnedNode?.id ?? status.activeNodeId ?? undefined;
-                                        const failedName = currentPinnedNode?.name ?? status.activeNodeName ?? undefined;
+                                        const failedId = status.activeNodeId ?? undefined;
+                                        const failedName = status.activeNodeName ?? undefined;
                                         const outcome = await mihomo.huntWorkingNode({
                                             target: 'geo',
                                             reason: 'geo_block',
@@ -6824,8 +6964,10 @@ export class Threads {
                                             signal,
                                         });
                                         if (outcome.found && outcome.nodeId) {
-                                            if (threadRoute === 'inherit') {
-                                                await mihomo.setProviderScopeRoute('foreign', `node:${outcome.nodeId}`);
+                                            if (run.proxyRoute !== undefined) {
+                                                run.proxyRoute = `node:${outcome.nodeId}`;
+                                            } else if (threadRoute === 'inherit') {
+                                                await mihomo.setProviderScopeRoute(isIranianDirectTarget(target.endpoint) ? 'iranian' : 'foreign', `node:${outcome.nodeId}`);
                                             } else {
                                                 await this.setThreadProxyRoute(project, snapshot.sessionId, `node:${outcome.nodeId}`);
                                             }
@@ -7047,10 +7189,8 @@ export class Threads {
                             if (mihomo) {
                                 const oc = classifyOpenCodeRotatableError({ endpoint: target.endpoint, error: nativeErr });
                                 if (oc.rotatable && (oc.kind === 'rate_limited' || oc.kind === 'geo_blocked' || oc.kind === 'dead')) {
-                                    const rawRoute = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
-                                    const builtinCfg = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
-                                    const resolved = resolveNativeOpenCodeRouteNode(mihomo, rawRoute, builtinCfg);
-                                    if (resolved.nodeId) {
+                                    const resolved = attemptedRoute;
+                                    if (resolved?.nodeId) {
                                         await mihomo.recordOpenCodeTurnFailure(resolved.nodeId, target.model, oc.kind, oc.cooldownUntil);
                                     }
                                 }
@@ -7059,6 +7199,14 @@ export class Threads {
                         throw nativeErr;
                     }
                     signal.throwIfAborted();
+                    if (attemptedRoute?.nodeId && !recordedOpenCodeFailure && isBuiltInProxyActive()) {
+                        const mgr = getMihomoManager();
+                        if (mgr && (attemptedRoute.effectiveRoute !== 'opencode-smart'
+                            || mgr.getActiveOpenCodeNode()?.id === attemptedRoute.nodeId)) {
+                            await mgr.recordOpenCodeTurnSuccess(attemptedRoute.nodeId, target.model,
+                                snapshot.sessionId, requestStartedAt);
+                        }
+                    }
                     rows.push(...attemptRows);
                     partialNativeRows = [];
                     partialNativeTailText = '';
@@ -7231,6 +7379,7 @@ export class Threads {
                     commandContext: run.commandContext,
                     engineId: run.engineId,
                     mode: run.mode,
+                    ...(run.externalOrigin ? { externalOrigin: true } : {}),
                 });
                 if (recovery.autoResume) {
                     this.scheduleLimitAutoResume(snapshot.sessionId);

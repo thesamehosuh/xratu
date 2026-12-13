@@ -64,7 +64,7 @@ export const PROXY_TOOL_DEFINITIONS: readonly LocalToolDefinition[] = [
                 node_ids: {
                     type: 'array',
                     items: { type: 'string' },
-                    description: 'Optional list of node IDs to test (defaults to top 12 enabled nodes).',
+                    description: 'Optional list of node IDs to test (defaults to all enabled nodes).',
                 },
                 target: {
                     type: 'string',

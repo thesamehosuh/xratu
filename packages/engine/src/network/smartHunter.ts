@@ -4,8 +4,8 @@
  * Powers two separate user-controlled resilience modes:
  *  1. OpenCode Smart Exit-IP Rotation:
  *     Detects exit-IP limits (`FreeUsageLimitError` / 429 / Cloudflare / proxy drop)
- *     on OpenCode Zen (`opencode.ai/zen/v1`) and OpenCode CLI, deduplicates nodes
- *     by server address, latency-filters, runs bounded concurrent wave probes
+ *     on OpenCode Zen (`opencode.ai/zen/v1`) and OpenCode CLI, runs independent
+ *     per-node probes with bounded concurrency
  *     matching `resolveApiStyle(endpoint, model)` with immediate abort-on-first-200,
  *     and caches exit-IP reputation with `reset_time` cooldowns.
  *  2. Geo-Block Auto-Rotation (separate toggle):
@@ -135,6 +135,12 @@ export function normalizeOpenCodeModelSlug(model?: string | null): string {
     return withoutEffort || 'big-pickle';
 }
 
+/** Native Zen requests and the signed-in CLI can have different quota buckets. */
+export function openCodeReputationKey(model?: string | null, cli = false): string {
+    return (cli ? 'cli:' : '') + normalizeOpenCodeModelSlug(model);
+}
+
+export const OPEN_CODE_CLEAN_TTL_MS = 5 * 60_000;
 export const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 20 * 60_000;
 export const DEFAULT_GEO_BLOCK_COOLDOWN_MS = 6 * 60 * 60_000;
 export const DEFAULT_DEAD_COOLDOWN_MS = 2 * 60_000;
@@ -373,7 +379,7 @@ export function classifyOpenCodeProbeResponse(opts: {
         }
         if (body.trim()) {
             try {
-                const parsed = JSON.parse(body) as { error?: unknown; type?: unknown };
+                const parsed = JSON.parse(body) as { error?: unknown; type?: unknown } & Record<string, unknown>;
                 if (parsed && typeof parsed === 'object' && (parsed.error || parsed.type === 'error')) {
                     const errText = typeof parsed.error === 'string' ? parsed.error : JSON.stringify(parsed.error ?? parsed);
                     if (OPENCODE_LIMIT_RE.test(errText)) {
@@ -385,6 +391,8 @@ export function classifyOpenCodeProbeResponse(opts: {
                     }
                     return { ok: false, kind: 'dead', cooldownUntil: now + DEFAULT_DEAD_COOLDOWN_MS };
                 }
+                if (parsed && ['choices', 'content', 'output', 'candidates'].some(key =>
+                    Array.isArray(parsed[key]) && parsed[key].length > 0)) return { ok: true };
             } catch {
                 if (OPENCODE_LIMIT_RE.test(body)) {
                     return {
@@ -395,7 +403,7 @@ export function classifyOpenCodeProbeResponse(opts: {
                 }
             }
         }
-        return { ok: true };
+        return { ok: false };
     }
 
     const classified = classifyOpenCodeRotatableError({
@@ -499,6 +507,7 @@ export class ProxyReputationStore {
             const slug = normalizeOpenCodeModelSlug(model);
             const entry = rec.opencodeModels?.[slug];
             if (!entry) return { status: 'unknown' };
+            if (entry.status === 'clean' && now >= (entry.lastSuccessAt ?? 0) + OPEN_CODE_CLEAN_TTL_MS) return { status: 'unknown' };
             const activeCooldown = entry.cooldownUntil && entry.cooldownUntil > now ? entry.cooldownUntil : undefined;
             if ((entry.status === 'rate_limited' || entry.status === 'geo_blocked' || entry.status === 'dead') && !activeCooldown) {
                 return { status: 'unknown' };
@@ -509,6 +518,7 @@ export class ProxyReputationStore {
                 ...(typeof entry.lastTestedAt === 'number' ? { lastTestedAt: entry.lastTestedAt } : {}),
             };
         }
+        if (rec.opencodeStatus === 'clean' && now >= (rec.lastSuccessAt ?? 0) + OPEN_CODE_CLEAN_TTL_MS) return { status: 'unknown' };
         const activeCooldown = rec.opencodeCooldownUntil && rec.opencodeCooldownUntil > now ? rec.opencodeCooldownUntil : undefined;
         if ((rec.opencodeStatus === 'rate_limited' || rec.opencodeStatus === 'geo_blocked' || rec.opencodeStatus === 'dead') && !activeCooldown) {
             return { status: 'unknown' };
@@ -525,19 +535,7 @@ export class ProxyReputationStore {
         rec.latencyMs = latencyMs;
         rec.alive = latencyMs !== null;
         rec.lastTestedAt = now;
-        if (latencyMs === null && rec.opencodeStatus === 'clean') {
-            rec.opencodeStatus = 'dead';
-            rec.opencodeCooldownUntil = now + DEFAULT_DEAD_COOLDOWN_MS;
-        }
-        if (latencyMs === null && rec.opencodeModels) {
-            for (const entry of Object.values(rec.opencodeModels)) {
-                if (entry.status === 'clean') {
-                    entry.status = 'dead';
-                    entry.cooldownUntil = now + DEFAULT_DEAD_COOLDOWN_MS;
-                    entry.lastTestedAt = now;
-                }
-            }
-        }
+        // A generic connectivity check says nothing about a particular model's quota.
     }
 
     markOpenCodeClean(
@@ -546,8 +544,11 @@ export class ProxyReputationStore {
         latencyMs?: number | null,
         now = Date.now(),
         model?: string | null,
-    ): void {
+        probeStartedAt?: number,
+    ): boolean {
         const rec = this.get(nodeId, serverHost);
+        const latest = model ? rec.opencodeModels?.[normalizeOpenCodeModelSlug(model)] : undefined;
+        if (probeStartedAt !== undefined && latest && latest.status !== 'clean' && (latest.lastTestedAt ?? 0) >= probeStartedAt) return false;
         rec.opencodeStatus = 'clean';
         delete rec.opencodeCooldownUntil;
         if (model) {
@@ -561,61 +562,37 @@ export class ProxyReputationStore {
         if (typeof latencyMs === 'number') rec.latencyMs = latencyMs;
         rec.lastTestedAt = now;
         rec.lastSuccessAt = now;
+        return true;
     }
 
-    /** Mark a node AND all sibling nodes sharing the exact same server host as cooled down. */
+    /** A shared ingress host is not evidence that two nodes share an exit or quota. */
     markOpenCodeFailed(
         nodeId: string,
         serverHost: string,
         kind: 'rate_limited' | 'geo_blocked' | 'dead',
         cooldownUntil?: number,
-        siblings?: readonly HuntCandidateNode[],
         now = Date.now(),
         model?: string | null,
     ): void {
-        const until = cooldownUntil ?? (now + (
-            kind === 'geo_blocked'
-                ? DEFAULT_GEO_BLOCK_COOLDOWN_MS
-                : kind === 'dead'
-                    ? DEFAULT_DEAD_COOLDOWN_MS
-                    : DEFAULT_RATE_LIMIT_COOLDOWN_MS
-        ));
-        const slug = model ? normalizeOpenCodeModelSlug(model) : null;
-        const apply = (id: string, host: string) => {
-            const rec = this.get(id, host);
-            rec.opencodeStatus = kind;
-            rec.opencodeCooldownUntil = until;
-            rec.lastTestedAt = now;
-            if (slug) {
-                rec.opencodeModels = {
-                    ...(rec.opencodeModels ?? {}),
-                    [slug]: { status: kind, cooldownUntil: until, lastTestedAt: now },
-                };
-            }
-            if (kind === 'dead') {
-                rec.alive = false;
-                if (rec.opencodeModels) {
-                    for (const [mSlug, entry] of Object.entries(rec.opencodeModels)) {
-                        if (mSlug !== slug && entry.status === 'clean') {
-                            entry.status = 'dead';
-                            entry.cooldownUntil = until;
-                            entry.lastTestedAt = now;
-                        }
-                    }
-                }
-            }
-        };
-        apply(nodeId, serverHost);
-        // Only propagate cooldown to exact non-CDN siblings (never poison distinct CDN/relay exits!).
-        if (kind !== 'dead' && serverHost && !isSharedCdnOrRelayHost(serverHost) && siblings) {
-            const selfNode = siblings.find((s) => s.id === nodeId);
-            const selfKey = exitGroupKey(selfNode ?? { id: nodeId, server: serverHost });
-            for (const sib of siblings) {
-                if (sib.id !== nodeId && exitGroupKey(sib) === selfKey) {
-                    apply(sib.id, sib.server);
-                }
-            }
+        const until = cooldownUntil ?? now + (kind === 'geo_blocked' ? DEFAULT_GEO_BLOCK_COOLDOWN_MS
+            : kind === 'dead' ? DEFAULT_DEAD_COOLDOWN_MS : DEFAULT_RATE_LIMIT_COOLDOWN_MS);
+        const rec = this.get(nodeId, serverHost);
+        rec.opencodeStatus = kind;
+        rec.opencodeCooldownUntil = until;
+        if (model) {
+            rec.opencodeModels = {
+                ...rec.opencodeModels,
+                [normalizeOpenCodeModelSlug(model)]: { status: kind, cooldownUntil: until, lastTestedAt: now },
+            };
         }
+    }
+
+    clearOpenCodeResult(nodeId: string, model: string): void {
+        const rec = this.entries.get(nodeId);
+        if (!rec) return;
+        delete rec.opencodeModels?.[normalizeOpenCodeModelSlug(model)];
+        rec.opencodeStatus = 'unknown';
+        delete rec.opencodeCooldownUntil;
     }
 
     markGeoBlocked(nodeId: string, serverHost: string, targetHost: string, siblings?: readonly HuntCandidateNode[], now = Date.now()): void {
@@ -660,8 +637,7 @@ export class ProxyReputationStore {
     }
 
     /**
-     * Rank & deduplicate candidate nodes by server host so we test 1 node per
-     * distinct exit IP first, prioritizing cached clean → unknown → lowest latency.
+     * Prioritize recent successes, then untested routes by latency.
      */
     selectUniqueCandidates(
         nodes: readonly HuntCandidateNode[],
@@ -702,7 +678,7 @@ export class ProxyReputationStore {
         const seenGroups = new Set<string>();
         const unique: HuntCandidateNode[] = [];
         for (const node of sorted) {
-            const groupKey = exitGroupKey(node);
+            const groupKey = opts.mode === 'opencode' ? node.id : exitGroupKey(node);
             if (seenGroups.has(groupKey)) continue;
             seenGroups.add(groupKey);
             unique.push(node);
@@ -746,19 +722,20 @@ export interface SmartHuntOptions {
 
 /**
  * Multi-stage bounded concurrent exit-IP hunter:
- *  1. Selects deduplicated, non-cooled-down candidates (clean first, then unknown).
+ *  1. Selects eligible routes (clean first, then unknown).
  *  2. Optionally runs fast latency pre-filter to discard dead nodes.
- *  3. Probes candidates in bounded concurrent waves (`concurrency = 4`) and aborts
+ *  3. Probes candidates with bounded concurrency (`concurrency = 4`) and aborts
  *     all remaining in-flight probes the instant the first clean node succeeds.
  */
 export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutcome> {
     const concurrency = Math.max(1, Math.min(6, opts.concurrency ?? 4));
-    const maxProbes = Math.max(1, Math.min(40, opts.maxProbes ?? 20));
+    const maxProbes = Math.max(1, opts.maxProbes ?? opts.nodes.length);
     const wallClockMs = Math.max(3_000, opts.wallClockMs ?? 22_000);
     const probeModel = opts.mode === 'opencode' && opts.model
         ? normalizeOpenCodeModelSlug(opts.model)
         : undefined;
 
+    if (opts.signal?.aborted) return { found: false, tested: 0, total: 0, reason: 'aborted' };
     let candidates = opts.reputation.selectUniqueCandidates(opts.nodes, {
         mode: opts.mode,
         model: probeModel,
@@ -786,13 +763,12 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
     const huntAbort = new AbortController();
     const timer = setTimeout(() => huntAbort.abort(), wallClockMs);
     const forwardAbort = () => huntAbort.abort();
-    opts.signal?.addEventListener('abort', forwardAbort, { once: true });
+    if (opts.signal?.aborted) huntAbort.abort();
+    else opts.signal?.addEventListener('abort', forwardAbort, { once: true });
 
     try {
-        // Fast latency pre-filter only when we have > 2 candidates and no cached clean node at index 0.
-        const hasCachedCleanFirst = opts.mode === 'opencode'
-            && opts.reputation.getOpenCodeModelStatus(candidates[0].id, probeModel).status === 'clean';
-        const willPrecheck = Boolean(opts.precheckDelay && candidates.length > 2 && !hasCachedCleanFirst);
+        // General connectivity checks cannot predict whether a model works on this route.
+        const willPrecheck = Boolean(opts.mode !== 'opencode' && opts.precheckDelay && candidates.length > 2);
 
         opts.onProgress?.({
             state: 'hunting',
@@ -808,7 +784,7 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
             const delays = await Promise.all(batch.map(async (node) => {
                 if (huntAbort.signal.aborted) return { node, ms: null as number | null };
                 const ms = await opts.precheckDelay!(node, huntAbort.signal).catch(() => null);
-                opts.reputation.recordLatency(node.id, node.server, ms);
+                if (!huntAbort.signal.aborted) opts.reputation.recordLatency(node.id, node.server, ms);
                 return { node, ms };
             }));
             const live = delays
@@ -816,7 +792,7 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
                 .sort((a, b) => (a.ms ?? 99_999) - (b.ms ?? 99_999))
                 .map((d) => d.node);
             if (live.length > 0) {
-                candidates = live;
+                candidates = [...live, ...candidates.slice(batch.length)];
             }
         }
 
@@ -835,56 +811,51 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
         let tested = 0;
         let winner: { node: HuntCandidateNode; latencyMs: number | null } | null = null;
 
-        for (let offset = 0; offset < queue.length && !winner && !huntAbort.signal.aborted; offset += concurrency) {
-            const wave = queue.slice(offset, offset + concurrency);
-            const waveAbort = new AbortController();
-            const linkAbort = () => waveAbort.abort();
-            huntAbort.signal.addEventListener('abort', linkAbort, { once: true });
-
-            try {
-                await Promise.all(wave.map(async (node) => {
-                    if (winner || waveAbort.signal.aborted) return;
-                    const res: ProxyProbeResult = await opts.probeNode(node, waveAbort.signal).catch(() => ({ ok: false }));
-                    if (winner || waveAbort.signal.aborted) return;
-                    tested++;
-                    if (res.ok) {
-                        winner = { node, latencyMs: res.latencyMs ?? opts.reputation.get(node.id, node.server).latencyMs };
-                        if (opts.mode === 'opencode') {
-                            opts.reputation.markOpenCodeClean(node.id, node.server, winner.latencyMs, undefined, probeModel);
-                        } else if (typeof winner.latencyMs === 'number') {
-                            opts.reputation.recordLatency(node.id, node.server, winner.latencyMs);
-                        }
-                        waveAbort.abort();
-                    } else {
-                        if (opts.mode === 'opencode' && res.kind) {
-                            opts.reputation.markOpenCodeFailed(
-                                node.id,
-                                node.server,
-                                res.kind,
-                                res.cooldownUntil,
-                                opts.nodes,
-                                undefined,
-                                probeModel,
-                            );
-                        } else if (opts.mode === 'geo' && opts.targetHost && res.kind === 'geo_blocked') {
-                            opts.reputation.markGeoBlocked(node.id, node.server, opts.targetHost, opts.nodes);
-                        } else if (res.kind === 'dead') {
-                            opts.reputation.recordLatency(node.id, node.server, null);
-                        }
-                        opts.onProgress?.({
-                            state: 'hunting',
-                            reason: opts.reason,
-                            targetLabel: opts.targetLabel,
-                            failedNodeName: opts.failedNodeName,
-                            tested,
-                            total,
-                        });
+        let next = 0;
+        const worker = async () => {
+            while (next < queue.length && !huntAbort.signal.aborted) {
+                const node = queue[next++];
+                const probeStartedAt = Date.now();
+                const res: ProxyProbeResult = await opts.probeNode(node, huntAbort.signal).catch(() => ({ ok: false }));
+                if (winner || huntAbort.signal.aborted) return;
+                tested++;
+                if (res.ok) {
+                    winner = { node, latencyMs: res.latencyMs ?? opts.reputation.get(node.id, node.server).latencyMs };
+                    if (opts.mode === 'opencode') {
+                        if (!opts.reputation.markOpenCodeClean(node.id, node.server, winner.latencyMs, undefined, probeModel, probeStartedAt)) { winner = null; continue; }
+                    } else if (typeof winner.latencyMs === 'number') {
+                        opts.reputation.recordLatency(node.id, node.server, winner.latencyMs);
                     }
-                }));
-            } finally {
-                huntAbort.signal.removeEventListener('abort', linkAbort);
+                    huntAbort.abort();
+                } else {
+                    if (opts.mode === 'opencode' && res.kind) {
+                        opts.reputation.markOpenCodeFailed(
+                            node.id,
+                            node.server,
+                            res.kind,
+                            res.cooldownUntil,
+                            undefined,
+                            probeModel,
+                        );
+                    } else if (opts.mode === 'opencode' && probeModel) {
+                        // An unrecognized response cannot clear known quota evidence.
+                    } else if (opts.mode === 'geo' && opts.targetHost && res.kind === 'geo_blocked') {
+                        opts.reputation.markGeoBlocked(node.id, node.server, opts.targetHost, opts.nodes);
+                    } else if (res.kind === 'dead') {
+                        opts.reputation.recordLatency(node.id, node.server, null);
+                    }
+                    opts.onProgress?.({
+                        state: 'hunting',
+                        reason: opts.reason,
+                        targetLabel: opts.targetLabel,
+                        failedNodeName: opts.failedNodeName,
+                        tested,
+                        total,
+                    });
+                }
             }
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(concurrency, total) }, worker));
 
         if (winner) {
             const w = winner as { node: HuntCandidateNode; latencyMs: number | null };
@@ -921,7 +892,8 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
             total,
             message: opts.signal?.aborted ? 'Cancelled.' : `Checked ${tested} exit IP(s); none passed.`,
         });
-        return { found: false, tested, total, earliestResetMs: earliest, reason: 'exhausted' };
+        const reason = opts.signal?.aborted ? 'aborted' : huntAbort.signal.aborted ? 'timeout' : 'exhausted';
+        return { found: false, tested, total, earliestResetMs: earliest, reason };
     } finally {
         clearTimeout(timer);
         opts.signal?.removeEventListener('abort', forwardAbort);

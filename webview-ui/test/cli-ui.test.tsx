@@ -648,3 +648,27 @@ test('withExpandedEscapeBridge injects both Escape and Tab focus-wrap bridge for
     assert.match(bridged, /xratu\/focus-wrap/);
     assert.match(bridged, /<\/script><\/body>/);
 });
+
+test('MCP market matches installed commands or endpoints even after renaming or disabling them', async () => {
+    const { hasMarketplaceServer } = await import('../src/DesktopMcpSettings');
+    const entry = { serverName: 'docs', install: { kind: 'stdio', command: 'npx', args: ['-y', 'docs'] } };
+    const installed = { name: 'renamed', command: 'npx', args: ['-y', 'docs'], disabled: true, source: 'workspace' };
+    assert.equal(hasMarketplaceServer(entry, [installed]), true);
+    assert.equal(hasMarketplaceServer(entry, [{ ...installed, args: ['-y', 'another'] }]), false);
+    assert.equal(hasMarketplaceServer(entry, []), false);
+    assert.equal(hasMarketplaceServer({ install: { kind: 'remote', url: 'https://mcp.example.com/' } },
+        [{ name: 'test', url: 'https://mcp.example.com' }]), true);
+});
+
+test('OpenCode status is scoped by engine and model and expires without a new probe', async () => {
+    const { modelNodeView } = await import('../src/useProxyNodes');
+    const node = { opencodeStatus: 'clean', opencodeModels: {
+        'cli:big-pickle': { status: 'rate_limited', cooldownUntil: 200 },
+        'big-pickle': { status: 'clean', validUntil: 150 },
+    } };
+    assert.equal(modelNodeView(node, 'another-free', 100).opencodeStatus, 'unknown');
+    assert.equal(modelNodeView(node, 'cli:big-pickle', 100).opencodeStatus, 'rate_limited');
+    assert.equal(modelNodeView(node, 'big-pickle', 100).opencodeStatus, 'clean');
+    assert.equal(modelNodeView(node, 'big-pickle', 151).opencodeStatus, 'unknown');
+    assert.equal(modelNodeView(node, 'cli:big-pickle', 201).opencodeStatus, 'unknown');
+});

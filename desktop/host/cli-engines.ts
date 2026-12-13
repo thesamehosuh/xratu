@@ -1190,7 +1190,7 @@ export async function probeOpenCodeCliModel(opts: {
 
     const cwd = await mkdtemp(path.join(os.tmpdir(), 'xratu-opencode-probe-'));
     const resultAbort = new AbortController();
-    const signal = AbortSignal.any([opts.signal, resultAbort.signal, AbortSignal.timeout(12_000)]);
+    const signal = AbortSignal.any([opts.signal, resultAbort.signal, AbortSignal.timeout(25_000)]);
     const start = Date.now();
     let verdict: ProxyProbeResult | undefined;
 

@@ -1,0 +1,108 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, watch } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { z } from 'zod';
+import { localRuntimeHealthUrl, discoverRuntimeState } from '../../packages/sdk/src/index';
+import type { ExternalApiConfig } from '../shared/api-contracts';
+import { captureIdentity, processIdentityStatus, type ProcessIdentity } from '../../packages/engine/src/tooling/processIdentity';
+import { killTree, snapshotTree } from '../../packages/engine/src/tooling/processTree';
+
+const runtimeSchema = z.strictObject({
+    command: z.string().refine(path.isAbsolute),
+    args: z.array(z.string()),
+    cwd: z.string().refine(path.isAbsolute).optional(),
+});
+
+/** Use Xratu's native keyring broker for a saved proxy vault; no secrets leave Xratu. */
+export async function serveWithDesktopRuntime(dataDir: string, config: Partial<ExternalApiConfig>, json: boolean): Promise<boolean> {
+    if (!existsSync(path.join(dataDir, 'proxy', 'subscriptions.enc'))) return false;
+    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+    let runtime: z.infer<typeof runtimeSchema>;
+    try { runtime = runtimeSchema.parse(JSON.parse(await readFile(path.join(__dirname, 'desktop-runtime.json'), 'utf8'))); }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw new Error('Invalid Xratu desktop-runtime.json; reinstall the Xratu CLI.');
+    }
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    const child = spawn(runtime.command, [...runtime.args, '--api-only', `--user-data-dir=${dataDir}`, `--api-config=${JSON.stringify(config)}`], {
+        env, cwd: runtime.cwd, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
+    });
+    const exited = once(child, 'exit');
+    const launcherIdentity = captureIdentity(child.pid);
+    let nativeIdentity: ProcessIdentity | null = null;
+    let stopTimer: ReturnType<typeof setTimeout> | undefined;
+    let stoppingTree: ProcessIdentity[] = [];
+    const stop = () => {
+        if (!stoppingTree.length) stoppingTree = snapshotTree(child.pid).flatMap(pid => {
+            const identity = captureIdentity(pid);
+            return identity ? [identity] : [];
+        });
+        // AppImage's launcher can kill the service before Electron drains it.
+        // Signal the verified native host directly, then bound fallback cleanup.
+        if (nativeIdentity && processIdentityStatus(nativeIdentity) === 'same') {
+            try { process.kill(nativeIdentity.pid, 'SIGTERM'); } catch { /* exited */ }
+        } else child.kill('SIGTERM');
+        stopTimer ??= setTimeout(() => {
+            if (nativeIdentity && processIdentityStatus(nativeIdentity) === 'same') void killTree(nativeIdentity.pid);
+            if (launcherIdentity && processIdentityStatus(launcherIdentity) === 'same') void killTree(launcherIdentity.pid);
+        }, 6000);
+    };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    let watcher: ReturnType<typeof watch> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const state = await new Promise<Record<string, unknown>>((resolve, reject) => {
+            const check = async () => {
+                const found = await discoverRuntimeState(dataDir);
+                if (!found) return;
+                try {
+                    const response = await fetch(localRuntimeHealthUrl(found.origin), { redirect: 'error', signal: AbortSignal.timeout(2000) });
+                    const health = await response.json() as { ok?: boolean; app?: string; pid?: number; nativeHostPid?: number; capabilities?: { keyring?: boolean } };
+                    if (response.ok && health.ok && health.app === 'xratu-desktop' && health.pid === found.pid && health.capabilities?.keyring) {
+                        const hostPid = health.nativeHostPid;
+                        if (!hostPid || !(hostPid === child.pid || snapshotTree(child.pid).includes(hostPid))) {
+                            reject(new Error('Native service does not belong to this launcher; update Xratu Desktop.'));
+                            return;
+                        }
+                        nativeIdentity = captureIdentity(hostPid);
+                        if (!nativeIdentity) throw new Error('Cannot verify native service process identity.');
+                        resolve({ ...found });
+                    }
+                } catch { /* wait for the next runtime publication */ }
+            };
+            watcher = watch(dataDir, () => { void check().catch(reject); });
+            timer = setTimeout(() => reject(new Error('Xratu native API service did not become ready. Check the Desktop/keyring session.')), 17000);
+            child.once('error', reject);
+            void exited.then(([code]) => { if (code !== 0) reject(new Error(`Xratu native API service exited (${code}).`)); }, reject);
+            void check().catch(reject);
+        });
+        clearTimeout(timer);
+        watcher?.close();
+        const ready = { ...state, ready: true, dataDir };
+        if (process.send && process.connected) process.send(ready, () => { if (process.connected) process.disconnect(); });
+        process.stdout.write(json ? `${JSON.stringify(ready)}\n` : 'Xratu API service running with the Desktop keyring broker.\n');
+        const [code] = await exited;
+        if (typeof code === 'number' && code !== 0) process.exitCode = code;
+        return true;
+    } catch (error) {
+        stop();
+        await exited.catch(() => undefined);
+        throw error;
+    } finally {
+        clearTimeout(timer);
+        clearTimeout(stopTimer);
+        // A launcher that died before publishing readiness must not leave its
+        // own descendants behind. Incarnation tokens protect reused PIDs.
+        for (const identity of stoppingTree) {
+            if (processIdentityStatus(identity) === 'same') await killTree(identity.pid);
+        }
+        watcher?.close();
+        process.removeListener('SIGINT', stop);
+        process.removeListener('SIGTERM', stop);
+    }
+}

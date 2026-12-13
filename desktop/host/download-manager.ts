@@ -490,7 +490,7 @@ export class DownloadManager {
             }
 
             let currentParsed = validateDownloadUrl(fullUrl);
-            const selectedRoute = allowResume ? record.route : await selectDownloadRoute(currentParsed, record.route, controller.signal);
+            const selectedRoute = await selectDownloadRoute(currentParsed, record.route, controller.signal, allowResume);
             controller.signal.throwIfAborted();
             validateDownloadUrl(currentParsed.href);
             record.status = 'downloading';

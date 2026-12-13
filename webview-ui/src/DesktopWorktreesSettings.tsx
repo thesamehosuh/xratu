@@ -193,12 +193,12 @@ export function DesktopWorktreesSettings({
                         )}
                     </div>
                     <div className="preference-group xratu-settings-card">
-                        {!project || !onOpenWorkspace ? (
+                        {!project ? (
                             <SettingsEmptyState title={labels.settingsNoProject} action={labels.addProjectTitle} onAction={onOpenProject} />
                         ) : loadingWt ? (
                             <p className="desktop-settings-status xratu-card-pad" role="status">{labels.loading}</p>
                         ) : worktrees.length === 0 ? (
-                            <SettingsEmptyState title={labels.worktreesNoneActive} action={labels.workspaceContext} onAction={onOpenWorkspace} />
+                            <SettingsEmptyState title={labels.worktreesNoneActive} action={onOpenWorkspace ? labels.workspaceContext : labels.refresh} onAction={onOpenWorkspace ?? refreshWorktrees} />
                         ) : (
                             <ul className="xratu-card-list">
                                 {worktrees.map((wt) => (

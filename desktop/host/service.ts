@@ -10,8 +10,11 @@ import {
     type BrowserResultReply,
 } from '../shared/workflow-contracts';
 import { createXratuServiceCore, type KeyringBrokerCommand } from './service-core';
+import { externalApiConfigSchema } from '../shared/api-contracts';
 
-const boot = z.tuple([z.string().refine(path.isAbsolute), locale]).parse(process.argv.slice(2));
+const boot = z.tuple([z.string().refine(path.isAbsolute), locale, z.literal('--api-only').optional(), z.string().optional()]).parse(process.argv.slice(2));
+const apiOnly = boot[2] === '--api-only';
+const apiConfig = externalApiConfigSchema.partial().parse(boot[3] ? JSON.parse(boot[3]) : {});
 const parent = process.parentPort;
 if (!parent) throw new Error('Project service requires an Electron parent process');
 
@@ -117,7 +120,9 @@ async function browserBroker(
 const core = createXratuServiceCore({
     dataDirectory: boot[0],
     defaultLocale: boot[1],
-    headless: false,
+    headless: apiOnly,
+    nativeHostPid: process.ppid,
+    externalApiOverride: apiOnly ? { ...apiConfig, enabled: true } : undefined,
     hasBrowserCapability: true,
     hasKeyringCapability: true,
     onEvent: (event) => {

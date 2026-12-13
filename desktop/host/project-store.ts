@@ -25,15 +25,15 @@ import { browseProjectFolders } from './browse-project-folders';
 import { readFileUtf8WithRetry, renameWithRetry } from './fs-retry';
 import { resolveProjectGitBranch, resolveProjectLogoUrl } from './project-assets';
 
-async function projectOne(entry: Preferences['projects'][number]): Promise<ProjectedProject> {
+async function projectOne(entry: Preferences['projects'][number], assets = true): Promise<ProjectedProject> {
     const {
         id, name, path: folderPath, scratch, connection, modelOverride, sessionId, scripts, approvalRules,
         trustProjectHooks, trustProjectMcp,
     } = entry;
-    const [logoUrl, gitBranch] = scratch
+    const [logoUrl, gitBranch] = scratch || !assets
         ? [undefined, undefined]
         : await Promise.all([
-            resolveProjectLogoUrl(folderPath, name).catch(() => undefined),
+            entry.icon ? undefined : resolveProjectLogoUrl(folderPath, name).catch(() => undefined),
             resolveProjectGitBranch(folderPath).catch(() => undefined),
         ]);
     return {
@@ -41,6 +41,13 @@ async function projectOne(entry: Preferences['projects'][number]): Promise<Proje
         name,
         path: folderPath,
         ...(scratch && { scratch }),
+        ...(entry.icon && { icon: entry.icon }),
+        ...(entry.group && { group: entry.group }),
+        ...(entry.pinned && { pinned: true }),
+        ...(entry.archived && { archived: true }),
+        ...(entry.defaultCli && { defaultCli: entry.defaultCli }),
+        ...(entry.defaultMode && { defaultMode: entry.defaultMode }),
+        ...(entry.defaultWorkspace && { defaultWorkspace: entry.defaultWorkspace }),
         ...(connection && { connection }),
         ...(modelOverride && { modelOverride }),
         ...(sessionId && { sessionId }),
@@ -54,7 +61,10 @@ async function projectOne(entry: Preferences['projects'][number]): Promise<Proje
 }
 
 async function publicProjects(projects: Preferences['projects']): Promise<ProjectedProject[]> {
-    return Promise.all(projects.slice(0, maxRecentProjects).map((entry) => projectOne(entry)));
+    const [selected, ...others] = projects.filter(entry => !entry.archived);
+    if (!selected) return [];
+    others.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+    return Promise.all([selected, ...others].slice(0, maxRecentProjects).map(entry => projectOne(entry)));
 }
 
 function normalizeProxyUrlForCompare(raw: string): string | null {
@@ -250,7 +260,7 @@ export class ProjectStore {
             const set = new Set(state.disabledSkills ?? []);
             if (enabled) set.delete(id);
             else set.add(id);
-            const nextList = [...set].slice(0, 128);
+            const nextList = [...set];
             const nextState: Preferences = { ...state };
             if (nextList.length) nextState.disabledSkills = nextList;
             else delete nextState.disabledSkills;
@@ -592,10 +602,12 @@ export class ProjectStore {
                 saved.desktopPrefs = { ...saved.desktopPrefs, modelContextOverrides: nextOverrides };
             }
         }
+        if (saved.projects.length) saved.onboardingCompleted = true;
         return saved;
     }
 
     private async write(state: Preferences): Promise<void> {
+        if (state.projects.length) state.onboardingCompleted = true;
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         const temporary = path.join(this.directory, `projects-${randomUUID()}.tmp`);
         try {
@@ -613,7 +625,11 @@ export class ProjectStore {
     }
 
     private async snapshotReply(state: Preferences): Promise<Reply> {
-        const selected = state.projects[0];
+        const projects = await publicProjects(state.projects);
+        const selected = projects.at(0);
+        const visible = new Set(projects.map(entry => entry.id));
+        const otherProjects = await Promise.all(state.projects.filter(entry => !visible.has(entry.id))
+            .map(entry => projectOne(entry, false)));
         const conns = publicConnections(state.connections);
         const activeId = state.activeConnectionId && conns?.some((c) => c.id === state.activeConnectionId)
             ? state.activeConnectionId
@@ -622,6 +638,7 @@ export class ProjectStore {
             status: 'ok',
             snapshot: {
                 locale: state.locale,
+                onboardingCompleted: state.onboardingCompleted ?? state.projects.length > 0,
                 ...(state.appearance && { appearance: state.appearance }),
                 ...(state.uiZoomPercent !== undefined && { uiZoomPercent: state.uiZoomPercent }),
                 ...(conns && { connections: conns }),
@@ -633,7 +650,8 @@ export class ProjectStore {
                 ...(state.resilience && { resilience: state.resilience }),
                 ...(state.desktopPrefs && { desktopPrefs: state.desktopPrefs }),
                 ...(state.externalApi && { externalApi: state.externalApi }),
-                projects: await publicProjects(state.projects),
+                projects,
+                ...(otherProjects.length && { otherProjects }),
                 selectedFolderAvailable: !!selected && await canonicalFolder(selected.path) === selected.path,
             },
         };
@@ -701,6 +719,7 @@ export class ProjectStore {
                     projects: state.projects.map((entry) => {
                         if (entry.id !== command.projectId) return entry;
                         const copy = { ...entry };
+                        delete copy.defaultCli;
                         if (override) copy.modelOverride = override;
                         else delete copy.modelOverride;
                         return copy;
@@ -806,7 +825,7 @@ export class ProjectStore {
             if (command.type === 'selectThread') {
                 const target = state.projects.find((entry) => entry.id === command.projectId);
                 if (!target) return { status: 'error', code: 'invalidRequest' };
-                const updated = { ...target, sessionId: command.sessionId };
+                const updated = { ...target, archived: undefined, sessionId: command.sessionId };
                 state = {
                     ...state,
                     projects: [updated, ...state.projects.filter((entry) => entry.id !== target.id)],
@@ -855,6 +874,23 @@ export class ProjectStore {
                 state = preferences.parse({ ...state, externalApi: command.config });
                 await this.write(state);
             }
+            if (command.type === 'updateProject') {
+                const target = state.projects.find(entry => entry.id === command.projectId);
+                if (!target || target.scratch) return { status: 'error', code: 'invalidRequest' };
+                const { icon, ...fields } = command.patch;
+                const updated = { ...target, ...fields, icon: icon === null ? undefined : icon ?? target.icon };
+                if (fields.defaultCli) delete updated.modelOverride;
+                const projects = state.projects.map(entry => entry.id === target.id ? updated : entry);
+                // Keep selection independent of pin order. Archived folders stay recoverable by ID.
+                if (fields.archived !== undefined && !!target.archived !== fields.archived) {
+                    const rest = projects.filter(entry => entry.id !== target.id);
+                    rest.splice(fields.archived ? rest.length : rest.findIndex(entry => !entry.archived) + 1, 0, updated);
+                    state = preferences.parse({ ...state, projects: rest });
+                } else {
+                    state = preferences.parse({ ...state, projects });
+                }
+                await this.write(state);
+            }
             if (command.type === 'removeProject') {
                 const exists = state.projects.some((entry) => entry.id === command.id);
                 if (!exists) return { status: 'error', code: 'invalidRequest' };
@@ -875,9 +911,9 @@ export class ProjectStore {
                     existing?.scratch && (existing.path === legacyScratchDir || existing.path !== canonicalPath),
                 );
                 const scratchProject = existing
-                    ? { ...existing, path: canonicalPath, scratch: true }
+                    ? { ...existing, path: canonicalPath, scratch: true, archived: false }
                     : { id: randomUUID(), name: 'Scratch', path: canonicalPath, scratch: true };
-                if (scratchProject.id !== state.projects[0]?.id || !existing?.scratch || needsMigration) {
+                if (scratchProject.id !== state.projects[0]?.id || !existing?.scratch || existing.archived || needsMigration) {
                     state = {
                         ...state,
                         projects: [scratchProject, ...state.projects.filter((entry) => entry.id !== scratchProject.id)],
@@ -905,7 +941,8 @@ export class ProjectStore {
                     name: path.basename(canonicalPath) || canonicalPath,
                     path: canonicalPath,
                 };
-                if (project.id !== state.projects[0]?.id) {
+                if (project.archived || project.id !== state.projects.at(0)?.id) {
+                    delete project.archived;
                     state = {
                         ...state,
                         projects: [project, ...state.projects.filter((entry) => entry.id !== project.id)],
@@ -957,12 +994,12 @@ export class ProjectStore {
         const result = this.queue.then(async () => {
             try {
                 let state = await this.read();
-                const active = state.projects[0];
+                const active = state.projects.find(entry => !entry.archived);
                 if (active && active.id === projectId && !active.sessionId) {
                     const updated = { ...active, sessionId };
                     state = {
                         ...state,
-                        projects: [updated, ...state.projects.slice(1)],
+                        projects: state.projects.map(entry => entry.id === active.id ? updated : entry),
                     };
                     await this.write(state);
                 }

@@ -501,7 +501,7 @@ test('clientImporter discovers Clash Verge, FlClash, Hiddify, Nekoray & v2rayN p
     }
 });
 
-test('smartHunter classifies OpenCode vs Geo-Block separately, shares sibling server cooldowns, and aborts probes on first clean 200', async () => {
+test('smartHunter classifies OpenCode vs Geo-Block separately, isolates same-host nodes, and aborts probes on first clean 200', async () => {
     // 1. OpenCode 429 FreeUsageLimitError + reset_time
     const resetIso = new Date(Date.now() + 30 * 60_000).toISOString();
     const ocErr = classifyOpenCodeRotatableError({
@@ -635,17 +635,17 @@ test('smartHunter classifies OpenCode vs Geo-Block separately, shares sibling se
     assert.equal(cf200Html.ok, false);
     assert.equal(cf200Html.kind, 'geo_blocked');
 
-    // 4. Reputation sibling propagation + per-model isolation + wave abort on first winner
+    // 4. Independent node reputation + per-model isolation + worker cancellation on first winner
     const store = new ProxyReputationStore();
     const candidates = [
         { id: 'n1', name: 'DE-1', server: '1.1.1.1', enabled: true },
-        { id: 'n2', name: 'DE-1-clone', server: '1.1.1.1', enabled: true }, // same host as n1 -> sibling cooldown!
+        { id: 'n2', name: 'DE-1-clone', server: '1.1.1.1', enabled: true }, // Shared ingress, separate route.
         { id: 'n3', name: 'NL-1', server: '2.2.2.2', enabled: true },
         { id: 'n4', name: 'FI-1', server: '3.3.3.3', enabled: true },
     ];
-    store.markOpenCodeFailed('n1', '1.1.1.1', 'rate_limited', Date.now() + 60_000, candidates, undefined, 'opencode/minimax-m2.5-free');
-    assert.equal(store.get('n2', '1.1.1.1').opencodeStatus, 'rate_limited');
-    assert.equal(store.getOpenCodeModelStatus('n2', 'minimax-m2.5-free').status, 'rate_limited');
+    store.markOpenCodeFailed('n1', '1.1.1.1', 'rate_limited', Date.now() + 60_000, undefined, 'opencode/minimax-m2.5-free');
+    assert.equal(store.get('n2', '1.1.1.1').opencodeStatus, 'unknown');
+    assert.equal(store.getOpenCodeModelStatus('n2', 'minimax-m2.5-free').status, 'unknown');
     // Different free model on the same node stays unknown (not falsely marked limited or clean!)
     assert.equal(store.getOpenCodeModelStatus('n1', 'big-pickle').status, 'unknown');
 
@@ -680,8 +680,8 @@ test('smartHunter classifies OpenCode vs Geo-Block separately, shares sibling se
     assert.equal(store.getOpenCodeModelStatus('n3', 'minimax-m2.5-free').status, 'clean');
     assert.equal(store.getOpenCodeModelStatus('n3', 'big-pickle').status, 'unknown');
     assert.ok(!probedIds.includes('n1'));
-    assert.ok(!probedIds.includes('n2'), 'sibling server host should be skipped during cooldown');
-    assert.ok(abortedIds.includes('n4'), 'slower in-flight probe should be aborted immediately after winner');
+    assert.ok(probedIds.includes('n2'), 'a shared host does not imply a shared exit');
+    assert.ok(abortedIds.includes('n2'), 'slower in-flight probe should be aborted immediately after winner');
 
     // 5. Shared CDN / CloudFront nodes are NEVER collapsed or sibling-poisoned together
     const cdnStore = new ProxyReputationStore();
@@ -690,7 +690,7 @@ test('smartHunter classifies OpenCode vs Geo-Block separately, shares sibling se
         { id: 'c2', name: 'DE Edge', server: 'd350ccc78zsbd7.cloudfront.net', region: 'DE', enabled: true },
         { id: 'c3', name: 'NL Edge', server: 'd350ccc78zsbd7.cloudfront.net', region: 'NL', enabled: true },
     ];
-    cdnStore.markOpenCodeFailed('c1', 'd350ccc78zsbd7.cloudfront.net', 'rate_limited', Date.now() + 60_000, cdnNodes, undefined, 'deepseek-v4.1-flash-free');
+    cdnStore.markOpenCodeFailed('c1', 'd350ccc78zsbd7.cloudfront.net', 'rate_limited', Date.now() + 60_000, undefined, 'deepseek-v4.1-flash-free');
     assert.equal(cdnStore.getOpenCodeModelStatus('c1', 'deepseek-v4.1-flash-free').status, 'rate_limited');
     assert.equal(cdnStore.getOpenCodeModelStatus('c2', 'deepseek-v4.1-flash-free').status, 'unknown', 'distinct CloudFront node must not be sibling-poisoned');
     assert.equal(cdnStore.getOpenCodeModelStatus('c3', 'deepseek-v4.1-flash-free').status, 'unknown');
@@ -752,4 +752,153 @@ test('desktopWeb assertPublicWebUrl skips local DNS poisoning when proxied while
     await assert.rejects(() => assertPublicWebUrl('http://10.0.0.1/admin', { proxied: true }), /non-public|private|local/i);
     await assert.rejects(() => assertPublicWebUrl('http://router.local/', { proxied: true }), /non-public|local|private/i);
     await assert.rejects(() => assertPublicWebUrl('http://localhost:8080/', { proxied: true }), /non-public|local|private/i);
+});
+
+test('OpenCode hunts use the full enabled pool even with one ingress and failed generic pings', async () => {
+    const reputation = new ProxyReputationStore();
+    const nodes = Array.from({ length: 49 }, (_, i) => ({
+        id: 'exit-' + i, name: String(i), server: 'relay.example.net', enabled: i !== 4,
+    }));
+    const probed = new Set();
+    const outcome = await runSmartNodeHunt({
+        mode: 'opencode', reason: 'manual', targetLabel: 'big-pickle', model: 'big-pickle',
+        nodes, reputation, precheckDelay: async () => null,
+        probeNode: async node => {
+            probed.add(node.id);
+            return node.id === 'exit-48' ? { ok: true, latencyMs: 42 } : { ok: false, kind: 'rate_limited' };
+        },
+    });
+    assert.equal(outcome.nodeId, 'exit-48');
+    assert.equal(probed.size, 48);
+    assert.ok(!probed.has('exit-4'));
+    reputation.recordLatency('exit-48', 'relay.example.net', null);
+    assert.equal(reputation.getOpenCodeModelStatus('exit-48', 'big-pickle').status, 'clean');
+    assert.equal(reputation.getOpenCodeModelStatus('exit-48', 'big-pickle', Date.now() + 360000).status, 'unknown');
+    for (const body of ['', '{}', 'ok', '{"choices":[]}']) {
+        assert.equal(classifyOpenCodeProbeResponse({ endpoint: 'https://opencode.ai/zen/v1', status: 200, body }).ok, false);
+    }
+});
+
+test('v2rayN Windows SQLite subscriptions and local profiles, portable folder and legacy JSON use the same guarded importer', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-v2ray-client-'));
+    const root = path.join(home, 'Local', 'v2rayN');
+    const dir = path.join(root, 'guiConfigs');
+    try {
+        await fs.mkdir(dir, { recursive: true });
+        const file = path.join(dir, 'guiNDB.db');
+        const db = new DatabaseSync(file);
+        db.exec(`
+            CREATE TABLE SubItem(Id TEXT, Remarks TEXT, Url TEXT);
+            INSERT INTO SubItem VALUES ('s1', 'Work', 'https://profiles.example.net/sub/secret-path');
+            CREATE TABLE ProfileItem(ConfigType INTEGER, Remarks TEXT, Address TEXT, Port INTEGER, Password TEXT,
+                Subid TEXT, Network TEXT, StreamSecurity TEXT, Sni TEXT, RequestHost TEXT, Path TEXT, ProtoExtra TEXT);
+            INSERT INTO ProfileItem VALUES (5,'NL','relay.example.net',443,'11111111-2222-3333-4444-555555555555',
+                's1','ws','tls','example.net','ws.example.net','/edge','{}'),
+                (3,'SS','ss.example.net',8388,'topsecret','','','','','','','{"ssMethod":"aes-256-gcm"}'),
+                (6,'blocked','127.0.0.1',443,'topsecret','','','','','','','{}');
+        `);
+        db.close();
+        const original = await fs.readFile(file);
+        await fs.writeFile(path.join(dir, 'guiNConfig.json'), '\uFEFF' + JSON.stringify({
+            SubItem: [{ Id: 's1', Remarks: 'Older', Url: 'https://profiles.example.net/sub/secret-path' }],
+            vmess: [{ configType: 6, remarks: 'Legacy', id: 'password', address: 'legacy.example.net', port: 443 }],
+        }));
+        for (const opts of [{ platform: 'win32', homeDir: home, appDataDir: home, localAppDataDir: path.join(home, 'Local') },
+            { clientFolder: root }, { clientFolder: dir }]) {
+            const profiles = await discoverExternalClientSubscriptions(opts);
+            assert.equal(profiles.length, 3);
+            const work = profiles.find(p => p.name === 'Work');
+            assert.equal(work.needsFetch, false);
+            assert.equal(work.nodes[0].mihomo['ws-opts'].headers.Host, 'ws.example.net');
+            assert.equal(work.nodes[0].mihomo.servername, 'example.net');
+            assert.ok(!work.maskedSource.includes('secret-path'));
+            assert.deepEqual(profiles.flatMap(p => p.nodes.map(n => n.protocol)).sort(), ['ss', 'trojan', 'vless']);
+        }
+        assert.deepEqual(await fs.readFile(file), original);
+        assert.deepEqual((await fs.readdir(dir)).sort(), ['guiNConfig.json', 'guiNDB.db']);
+    } finally {
+        await fs.rm(home, { recursive: true, force: true });
+    }
+});
+
+test('desktop client discovery handles Party, Nyanpasu, CFW, standalone YAML and Neko group directories', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-client-layouts-'));
+    const root = path.join(home, 'Roaming');
+    const write = async (file, contents) => {
+        await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
+        await fs.writeFile(path.join(root, file), contents);
+    };
+    const yaml = name => 'proxies:\n  - {name: ' + name + ', type: trojan, server: ' + name + '.example.net, port: 443, password: fixture}\n';
+    try {
+        await write('mihomo-party/profiles/profile.yaml', 'items:\n  - id: 123\n    name: Party\n    type: local');
+        await write('mihomo-party/profiles/123.yaml', yaml('party'));
+        await write('clash-nyanpasu/profiles.yaml', 'items:\n- uid: first\n  name: Nyanpasu\n  type: local');
+        await write('clash-nyanpasu/profiles/first.yaml', yaml('nyanpasu'));
+        await write('clash/profiles/list.yml', 'files:\n  - file: 2.yml\n    name: CFW');
+        await write('clash/profiles/2.yml', yaml('cfw'));
+        await write('mihomo/config.yaml', yaml('mihomo'));
+        await write('clash/config.yaml', yaml('clash'));
+        for (const name of ['nekobox', 'throne']) {
+            await write(name + '/groups/1.json', JSON.stringify({ name, url: 'https://' + name + '.example.net/secret' }));
+        }
+        const found = await discoverExternalClientSubscriptions({ platform: 'win32', homeDir: home,
+            appDataDir: root, localAppDataDir: root });
+        assert.deepEqual(found.map(p => p.client).sort(), [
+            'Clash CLI', 'Clash Nyanpasu', 'Clash for Windows', 'Mihomo CLI', 'Mihomo Party', 'Nekobox', 'Throne',
+        ]);
+        assert.equal(found.filter(p => p.needsFetch).length, 2);
+        assert.equal(found.flatMap(p => p.nodes).length, 5);
+    } finally {
+        await fs.rm(home, { recursive: true, force: true });
+    }
+});
+
+
+test('a successful native probe cannot erase a model failure that arrived during the probe', () => {
+    const store = new ProxyReputationStore();
+    const now = Date.now();
+    store.markOpenCodeFailed('exit-race', 'relay.example.com', 'rate_limited', now + 60000, now + 2, 'big-pickle');
+    assert.equal(store.markOpenCodeClean('exit-race', 'relay.example.com', 10, now + 3, 'big-pickle', now), false);
+    assert.equal(store.getOpenCodeModelStatus('exit-race', 'big-pickle', now + 4).status, 'rate_limited');
+    assert.equal(store.markOpenCodeClean('exit-race', 'relay.example.com', 10, now + 5, 'big-pickle', now + 4), true);
+    assert.equal(store.getOpenCodeModelStatus('exit-race', 'big-pickle', now + 6).status, 'clean');
+});
+
+test('oversize v2rayN WAL cannot silently import stale main database rows', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { readV2rayDatabase } = await import('../out/network/v2rayN.js');
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-wal-'));
+    try {
+        const file = path.join(home, 'guiNDB.db');
+        const db = new DatabaseSync(file);
+        db.exec("CREATE TABLE SubItem (id TEXT, remarks TEXT, url TEXT); INSERT INTO SubItem VALUES ('s','Stale','https://example.net/sub')");
+        db.close();
+        assert.equal((await readV2rayDatabase(file)).length, 1);
+        const wal = await fs.open(file + '-wal', 'w');
+        await wal.truncate(64 * 1024 * 1024 + 1);
+        await wal.close();
+        assert.deepEqual(await readV2rayDatabase(file), []);
+    } finally { await fs.rm(home, { recursive:true, force:true }); }
+});
+
+test('v2rayN HTTP preserves TLS and explicit port 80 through import', async () => {
+    const { v2rayProfiles } = await import('../out/network/v2rayN.js');
+    const [group] = v2rayProfiles([], [
+        { configType: 10, address: 'plain.example.net', port: 80 },
+        { configType: 10, address: 'tls.example.net', port: 8443, streamSecurity: 'tls' },
+    ]);
+    const { nodes } = parseSubscriptionPayload([...group.links,
+        'ss://' + Buffer.from('aes-256-gcm:secret').toString('base64') + '@relay.example.net:80#relay',
+    ].join('\n'));
+    assert.deepEqual(nodes.map(node => node.port), [80, 8443, 80]);
+    assert.equal(nodes[1].mihomo.tls, true);
+});
+
+test('Shadowsocks normalizes abbreviated loopback hosts in both URI formats', () => {
+    const credentials = 'aes-256-gcm:secret';
+    const authority = credentials + '@127.1:8388';
+    for (const uri of ['ss://' + authority, 'ss://' + Buffer.from(authority).toString('base64')]) {
+        assert.equal(parseSubscriptionPayload(uri).nodes.length, 0);
+    }
 });
