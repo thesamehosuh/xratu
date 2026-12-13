@@ -416,12 +416,15 @@ static napi_value move(napi_env env, napi_callback_info info) {
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (sourceHandle == INVALID_HANDLE_VALUE)
       fail("Open rename source");
-    auto destination = std::filesystem::u8path(dest).wstring();
+    // All destination ancestors remain pinned against reparse/rename. Win32's
+    // FileRenameInfo rejects a non-null RootDirectory on supported Windows
+    // hosts, so supply the full path while retaining those ancestor handles.
+    auto destination = (to->path / std::filesystem::u8path(dest)).wstring();
     std::vector<char> storage(sizeof(FILE_RENAME_INFO) +
                               destination.size() * sizeof(wchar_t));
     auto rename = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
     rename->ReplaceIfExists = FALSE;
-    rename->RootDirectory = to->handle;
+    rename->RootDirectory = nullptr;
     rename->FileNameLength =
         static_cast<DWORD>(destination.size() * sizeof(wchar_t));
     memcpy(rename->FileName, destination.data(), rename->FileNameLength);
