@@ -30,3 +30,7 @@ reviews:
     - "!webview-ui/test/cli-ui.test.tsx"
     - "!integrations/hermes/controls/plugin.yaml"
     - "!integrations/hermes/plugin.yaml"
+    - "!packages/engine/package.json"
+    - "!desktop/shared/version.ts"
+    - "!integrations/hermes/tests/test_native_models.py"
+    - "!packages/engine/test/test-bounded-read.mjs"
