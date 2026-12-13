@@ -1,4 +1,4 @@
-import { hermesAnswer, hermesTurn, visibleConversation } from '../../packages/engine/src/local/hermesTranscript';
+import { hermesAnswer, effectiveHermesTurns, visibleConversation } from '../../packages/engine/src/local/hermesTranscript';
 import type { DesktopChildSessionView } from '../../desktop/shared/orchestration-contracts';
 import { agentGroupStatus, agentTone, DesktopAgentGroup, isAgentActive } from './DesktopAgentGroup';
 import { SubagentAvatarCircles } from './components/SubagentAvatarCircles';
@@ -618,7 +618,7 @@ export function DesktopThread({
     const thread = useMemo(() => {
         if (!rawThread || displayMessages === rawThread.messages || !displayMessages) return rawThread;
         const run = rawThread.run;
-        const turn = run && hermesTurn(rawThread.messages.find(m => m.id === run.id && m.role === 'user'));
+        const turn = run && effectiveHermesTurns(rawThread.messages).get(run.id);
         return { ...rawThread, messages: displayMessages, run: run && turn
             ? { ...run, text: hermesAnswer(run.text, turn, true), steps: [], filesRead: [] }
             : run };

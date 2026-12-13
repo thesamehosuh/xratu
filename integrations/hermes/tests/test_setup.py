@@ -76,6 +76,18 @@ class SetupTests(unittest.TestCase):
             PROFILE.model_setup_flow(load_config())
         self.assertEqual(get_config_path().read_bytes(),original)
 
+    def test_failed_config_write_keeps_both_selection_and_oauth_untouched(self):
+        original = get_config_path().read_bytes()
+        with patch.object(SETUP,'inspect_server',return_value={'detail':'Connected'}), \
+             patch.object(SETUP,'catalog',side_effect=self.catalogs()), \
+             patch.object(SETUP,'choose',side_effect=['xratu','fixture-provider']), \
+             patch.object(SETUP,'prompt_model_selection',return_value='new-model'), \
+             patch.object(SETUP,'atomic_config_replace',side_effect=OSError('write failed')), \
+             patch.object(SETUP,'deactivate_provider') as deactivate:
+            PROFILE.model_setup_flow(load_config())
+        self.assertEqual(get_config_path().read_bytes(), original)
+        deactivate.assert_not_called()
+
     def test_model_catalog_is_fetched_for_the_selected_native_provider(self):
         result=CLIENT.catalog('xratu')
         self.assertTrue(result['providers'])

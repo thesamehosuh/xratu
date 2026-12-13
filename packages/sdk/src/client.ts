@@ -414,8 +414,10 @@ export class XratuClient {
     }
 
     /** Public server health & capability probe. */
-    async health(): Promise<XratuHealth> {
-        const res = await this.fetchImpl(`${this.origin}/v1/health`, { method: 'GET' });
+    async health(options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<XratuHealth> {
+        const res = await this.fetchImpl(`${this.origin}/v1/health`, { method: 'GET', signal: options.signal
+            ? AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs ?? this.timeoutMs)])
+            : AbortSignal.timeout(options.timeoutMs ?? this.timeoutMs) });
         if (!res.ok) {
             throw new XratuApiError(`Health check failed with HTTP ${res.status}`, 'health_failed', res.status);
         }

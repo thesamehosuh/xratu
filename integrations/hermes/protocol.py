@@ -132,39 +132,52 @@ class ToolBridge:
                 + "\n" + json.dumps(list(self.tools.values()), ensure_ascii=False))
 
     def feed(self, text):
-        """Hide tool blocks even when the opening/closing delimiters cross deltas."""
+        """Frame tool JSON before looking for its closing tag."""
         self.buffer += text
         visible = []
         while self.buffer:
-            marker = self.close if self.hidden else self.open
-            index = self.buffer.find(marker)
-            if index >= 0:
-                if not self.hidden:
-                    visible.append(self.buffer[:index])
-                self.buffer = self.buffer[index + len(marker):]
-                self.hidden = not self.hidden
+            if self.hidden:
+                payload = self.buffer.lstrip()
+                try:
+                    _, end = json.JSONDecoder().raw_decode(payload)
+                except json.JSONDecodeError:
+                    break
+                tail = payload[end:].lstrip()
+                if not tail.startswith(self.close):
+                    break
+                self.buffer = tail[len(self.close):]
+                self.hidden = False
                 continue
-            keep = max((n for n in range(1, min(len(marker), len(self.buffer)) + 1)
-                        if self.buffer.endswith(marker[:n])), default=0)
-            if not self.hidden:
-                visible.append(self.buffer[:-keep] if keep else self.buffer)
+            index = self.buffer.find(self.open)
+            if index >= 0:
+                visible.append(self.buffer[:index])
+                self.buffer = self.buffer[index + len(self.open):]
+                self.hidden = True
+                continue
+            keep = max((n for n in range(1, min(len(self.open), len(self.buffer)) + 1)
+                        if self.buffer.endswith(self.open[:n])), default=0)
+            visible.append(self.buffer[:-keep] if keep else self.buffer)
             self.buffer = self.buffer[-keep:] if keep else ""
             break
         return "".join(visible)
 
     def finish(self, text):
-        calls = []
-        pattern = re.compile(re.escape(self.open) + r"([\s\S]*?)" + re.escape(self.close))
-        for match in pattern.finditer(text):
-            value = json.loads(match[1])
+        calls, visible = [], []
+        while self.open in text:
+            index = text.index(self.open)
+            visible.append(text[:index])
+            payload = text[index + len(self.open):].lstrip()
+            value, end = json.JSONDecoder().raw_decode(payload)
+            tail = payload[end:].lstrip()
+            if not tail.startswith(self.close):
+                raise ValueError("Xratu returned an incomplete Hermes tool call")
+            text = tail[len(self.close):]
             name, args = value.get("name"), value.get("arguments", {})
             if name not in self.tools or not isinstance(args, dict):
                 raise ValueError("Xratu requested an unavailable Hermes tool or invalid arguments")
             calls.append({"id": "call_" + uuid4().hex, "type": "function",
                           "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
-        cleaned = pattern.sub("", text)
-        if self.open in cleaned:
-            raise ValueError("Xratu returned an incomplete Hermes tool call")
+        cleaned = "".join(visible) + text
         if (self.choice == "required" or isinstance(self.choice, dict)) and not calls:
             raise ValueError("Xratu did not return the required Hermes tool call")
         return cleaned, calls
@@ -178,16 +191,15 @@ def prompt(messages, bridge, *, continuation):
 
 
 def pause_notice(result):
-    prefix = f"Xratu thread {result['sessionId']} is waiting."
+    from .proxy_i18n import translator
+    t = translator()
+    prefix = t('pause_prefix', sessionId=result['sessionId'])
     if result["outcome"] == "needs_approval":
         batch = result["pendingApproval"]
         items = "\n".join(f"- {item['toolName']}: {json.dumps(item.get('args', {}), ensure_ascii=False)}" for item in batch["approvals"])
-        return (f"{prefix}\n{items}\nTo approve this batch once, reply `xratu:approve {batch['approvalId']}`. "
-                f"To deny it, reply `xratu:deny {batch['approvalId']}`.")
+        return prefix + "\n" + items + "\n" + t('pause_approval', approvalId=batch['approvalId'])
     if result["outcome"] == "needs_answer":
         batch = result["pendingQuestion"]
         items = "\n".join(f"- {q['id']}: {q['question']} " + ", ".join(o["label"] for o in q.get("options", [])) for q in batch["questions"])
-        return f'{prefix}\n{items}\nReply `xratu:answer {batch["questionId"]} {{"question-id":["answer"]}}`.'
-    return (f"{prefix}\nComplete the secret request in Xratu's own interface. "
-            "Credentials must not be sent in this conversation. Then reply `xratu:resume`. "
-            "Reply `xratu:cancel` to stop the run.")
+        return prefix + "\n" + items + "\n" + t('pause_answer', questionId=batch['questionId'])
+    return prefix + "\n" + t('pause_secret')

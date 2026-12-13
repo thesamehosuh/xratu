@@ -381,7 +381,10 @@ function candidateId(client: string, sourceKey: string): string {
 }
 
 function inlineKey(nodes: NormalizedProxyNode[]): string {
-    return createHash('sha256').update(JSON.stringify(nodes.map(n => n.mihomo))).digest('hex');
+    const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
+        : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value)
+            .sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, canonical(item)])) : value;
+    return createHash('sha256').update(JSON.stringify(nodes.map(n => JSON.stringify(canonical(n.mihomo))).sort())).digest('hex');
 }
 
 function deriveUrlName(url: string, fallback: string): string {

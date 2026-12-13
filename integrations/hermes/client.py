@@ -51,12 +51,15 @@ class Request:
         with self.lock:
             if self.cancelled:
                 raise XratuError("Xratu request cancelled before startup")
-            self.process = subprocess.Popen(
-                [self.settings.node, str(Path(__file__).parent / "dist" / "bridge.cjs")],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", env=env,
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
+            try:
+                self.process = subprocess.Popen(
+                    [self.settings.node, str(Path(__file__).parent / "dist" / "bridge.cjs")],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", env=env,
+                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                )
+            except OSError as exc:
+                raise XratuError(str(exc), prestart=True) from exc
             self.process.stdin.write(json.dumps(self.request, ensure_ascii=False) + "\n")
             self.process.stdin.flush()
         events = queue.Queue()
@@ -75,6 +78,8 @@ class Request:
         diagnostic = []
         try:
             while True:
+                if time.monotonic() >= deadline:
+                    raise XratuError("Xratu SDK helper timed out")
                 try:
                     line = events.get(timeout=max(0.01, deadline - time.monotonic()))
                 except queue.Empty as exc:
@@ -89,10 +94,12 @@ class Request:
                 if self.cancelled:
                     raise XratuError("Xratu request cancelled")
                 if event.get("type") == "error":
-                    raise XratuError(event.get("message", "Xratu request failed"), prestart=not hasattr(self, 'identity'), code=event.get('code'))
+                    raise XratuError(event.get("message", "Xratu request failed"), prestart=event.get('prestart') is True, code=event.get('code'))
                 if event.get('type') == 'started':
                     self.identity = event
                 if event.get("type") == "result":
+                    if time.monotonic() >= deadline:
+                        raise XratuError("Xratu SDK helper timed out")
                     result = True
                 yield event
             if not result:
@@ -241,7 +248,7 @@ class XratuClient:
         try:
             for event in request.events():
                 kind = event["type"]
-                if kind == 'started' and proxy_scope:
+                if kind == 'accepted' and proxy_scope:
                     from .proxy import store, target_binding
                     store().set('target.' + proxy_scope, {'binding': target_binding(settings),
                         'projectId': event['projectId'], 'sessionId': event['sessionId']})
@@ -259,7 +266,9 @@ class XratuClient:
                         raise XratuError("Xratu's final response differs from the streamed prefix; no actions were retried")
                     if paused and prior and final.startswith(prior):
                         final = final[len(prior):]
-                    if event["outcome"] == "completed":
+                    if event.get("cancelled"):
+                        cleaned, calls = final, []
+                    elif event["outcome"] == "completed":
                         cleaned, calls = bridge.finish(final)
                     else:
                         cleaned, calls = final + ("\n\n" if final else "") + pause_notice(event), []

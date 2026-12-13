@@ -130,15 +130,11 @@ def command(raw_args, *, ask_choice, session_id='', session_key='', **_):
             pages = (len(items) + PAGE_SIZE - 1) // PAGE_SIZE
             if not 0 <= page < pages:
                 return None, t('bad_page', pages=pages)
-            names = [label(n['name'], 55).casefold() for n in items]
             while True:
                 choices = []
                 for index, node in enumerate(items[page*PAGE_SIZE:(page+1)*PAGE_SIZE], page*PAGE_SIZE):
                     name = label(node['name'], 55)
-                    # Only duplicate names need a visible distinction for Hermes's
-                    # label-to-value mapping. IDs stay behind the buttons.
-                    if not name or names.count(name.casefold()) > 1 or name.casefold() in {t(k).casefold() for k in ('next', 'previous', 'back')}:
-                        name += f' ({index+1})'
+                    name = f'{index+1}. {name}'
                     if route == 'node:' + node['id']:
                         name = '✓ ' + name
                     latency = node.get('latencyMs')

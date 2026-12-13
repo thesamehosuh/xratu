@@ -12,6 +12,7 @@ let active;
 let cancelled = false;
 let stopping;
 let stopOnFailure = false;
+let startSubmitted = false;
 const controller = new AbortController();
 
 async function stop() {
@@ -176,7 +177,7 @@ async function wait(handle, timeoutMs) {
       // Following a lost stream, deliver the authoritative final text instead of
       // duplicating uncertain token deltas. The run stays the same.
       live = false;
-      const seq = (await handleClient.health()).currentSeq ?? 0;
+      const seq = (await handleClient.health({ signal: controller.signal, timeoutMs: Math.max(1, deadline - Date.now()) })).currentSeq ?? 0;
       handle = new XratuRunHandle(handleClient, handle.projectId, handle.sessionId, handle.runId, seq);
     }
   }
@@ -216,6 +217,7 @@ async function run(request) {
       handle = new XratuRunHandle(client, project.id, resume.sessionId, resume.runId, (await client.health()).currentSeq ?? 0);
       active = handle;
       send({ type: 'started', projectId: project.id, sessionId: handle.sessionId, runId: handle.runId });
+      send({ type: 'accepted', projectId: project.id, sessionId: handle.sessionId, runId: handle.runId });
       await control(handle, request, thread);
     } else {
       const last = [...thread.messages].reverse().find(m => m.role === 'assistant');
@@ -227,6 +229,7 @@ async function run(request) {
     // The SDK applies the route once, after validating the selected model.
     // Never mutate a stale thread or require node availability to cancel a run.
     if (request.proxyRoute != null) await validateRoute(client, request.proxyRoute);
+    const selected = selection(options, request.model);
     const sessionId = resume?.sessionId || (await client.threads.createDetached(project.id)).sessionId;
     const runId = randomUUID();
     // Install cancellation identity BEFORE startTurn so a lost response is recoverable.
@@ -234,12 +237,22 @@ async function run(request) {
     send({ type: 'started', projectId: project.id, sessionId, runId });
     if (cancelled) throw new Error('Xratu request cancelled');
     stopOnFailure = true;
-    handle = await client.threads.run({
-      projectId: project.id, sessionId, runId, prompt: request.prompt,
+    startSubmitted = true;
+    try {
+      handle = await client.threads.run({
+        projectId: project.id, sessionId, runId, prompt: request.prompt,
       proxyRoute:request.proxyRoute ?? 'direct',
-      ...selection(options, request.model),
+      ...selected,
     });
+    } catch (error) {
+      if (error.details?.status === 'error' || ['connection_not_found', 'no_model_connection', 'project_not_found', 'missing_session_id'].includes(error.code)) {
+        startSubmitted = false;
+        active = undefined;
+      }
+      throw error;
+    }
     active = handle;
+    send({ type: 'accepted', projectId: project.id, sessionId: handle.sessionId, runId: handle.runId });
   }
   if (cancelled) { await handle.stop(); throw new Error('Xratu request cancelled'); }
   const result = await wait(handle, request.timeoutMs);
@@ -256,6 +269,7 @@ async function run(request) {
     throw new Error(`Xratu run ${result.outcome}: ${row?.errorDetail || row?.errorKey || result.text || result.runId}`);
   }
   send({ type: 'result', outcome: result.outcome, text: result.text,
+    cancelled: result.outcome === 'completed' && request.control?.action === 'cancel',
     projectId: result.projectId, sessionId: result.sessionId, runId: result.runId,
     pendingApproval: result.pendingApproval, pendingQuestion: result.pendingQuestion,
     pendingSecretRequest: result.pendingSecretRequest,
@@ -277,12 +291,13 @@ lines.on('line', line => {
     started = true;
     request = message;
     void run(message).catch(async error => {
+      const prestart = !startSubmitted && !active;
       // Ambiguous starts/errors must not leave unattended remote work running.
       if (active && stopOnFailure) await active.stop().catch(() => undefined);
       active = undefined;
       const token = request?.options?.token;
       const detail = token ? String(error.message).split(token).join('[redacted]') : String(error.message);
-      send({ type: 'error', message: detail, code: error.code || 'xratu_error' });
+      send({ type: 'error', message: detail, prestart, code: error.code || 'xratu_error' });
       process.exitCode = 1;
     }).finally(() => { lines.close(); process.stdin.destroy(); });
   } catch {

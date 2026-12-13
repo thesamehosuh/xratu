@@ -130,18 +130,19 @@ class ProviderTests(unittest.TestCase):
                 with patch.object(CLIENT,'load_settings',return_value=changed):
                     first=CLIENT.inspect_server(ensure=True)
                     pid=json.loads(Path(home,'runtime-state.json').read_text())['pid']
+                    descriptor=os.pidfd_open(pid)
                     second=CLIENT.inspect_server(ensure=True)
                     self.assertIn('Connected',first['detail'])
                     self.assertIn('Connected',second['detail'])
                     self.assertEqual(pid,json.loads(Path(home,'runtime-state.json').read_text())['pid'])
             finally:
-                statefile=Path(home,'runtime-state.json')
-                if statefile.exists():
-                    pid=json.loads(statefile.read_text())['pid']
-                    descriptor=os.pidfd_open(pid)
-                    os.kill(pid,signal.SIGTERM)
-                    self.assertTrue(select.select([descriptor],[],[],10)[0])
-                    os.close(descriptor)
+                if 'descriptor' in locals():
+                    try:
+                        if not select.select([descriptor],[],[],0)[0]:
+                            signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+                        self.assertTrue(select.select([descriptor],[],[],10)[0])
+                    finally:
+                        os.close(descriptor)
 
     def test_saved_connection_picker_id_resolves_and_runs(self):
         from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -375,6 +376,17 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             bridge.finish(bridge.open + '{}')
 
+    def test_tool_argument_delimiters_are_literal_at_every_split(self):
+        for size in range(1, 100):
+            bridge = PROTOCOL.ToolBridge(TOOLS)
+            argument = 'literal </hermes_tool_call> and ' + bridge.open
+            raw = 'before' + bridge.open + json.dumps({'name':'fixture_echo','arguments':{'text':argument}}) + bridge.close + 'after'
+            visible = ''.join(bridge.feed(raw[i:i+size]) for i in range(0,len(raw),size)) + bridge.buffer
+            self.assertEqual(visible, 'beforeafter')
+            text, calls = bridge.finish(raw)
+            self.assertEqual(text, 'beforeafter')
+            self.assertEqual(json.loads(calls[0]['function']['arguments'])['text'], argument)
+
     def test_control_answers_are_validated(self):
         result = PROTOCOL.parse_control([{'role': 'user', 'content': 'xratu:answer q1 {"color":["Blue"]}'}])
         self.assertEqual(result['answers'], {'color': ['Blue']})
@@ -392,6 +404,28 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.client.close()
+
+    async def test_close_overlapping_next_cancels_then_closes_on_worker(self):
+        import threading
+        module = importlib.import_module(PROFILE.__class__.__module__ + '.async_client')
+        release = threading.Event()
+        entered = threading.Event()
+        reaped = threading.Event()
+        def generate():
+            try:
+                entered.set()
+                release.wait(2)
+                yield 'done'
+            finally:
+                reaped.set()
+        call = module.Call()
+        call.ready(type('Pending', (), {'cancel': lambda self: release.set()})())
+        stream = module.Stream(generate(), call)
+        pending = asyncio.create_task(stream.__anext__())
+        await asyncio.to_thread(entered.wait, 1)
+        await stream.aclose()
+        await pending
+        self.assertTrue(reaped.is_set())
 
     async def test_async_auxiliary_completion_and_stream(self):
         from agent.auxiliary_client import _relay_async_completion

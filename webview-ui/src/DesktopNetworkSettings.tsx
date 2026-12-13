@@ -1358,11 +1358,7 @@ export function DesktopNetworkSettings({
                                                         );
                                                     })}
                                                 </ul>
-                                                {filteredNodes.length > 120 && (
-                                                    <div className="xratu-proxy-bench-foot">
-                                                        <span>{labels.proxyNodesTruncatedHint}</span>
-                                                    </div>
-                                                )}
+
                                             </>
                                         )}
                                     </>

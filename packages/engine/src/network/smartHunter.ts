@@ -544,8 +544,11 @@ export class ProxyReputationStore {
         latencyMs?: number | null,
         now = Date.now(),
         model?: string | null,
+        probeStartedAt?: number,
     ): void {
         const rec = this.get(nodeId, serverHost);
+        const latest = model ? rec.opencodeModels?.[normalizeOpenCodeModelSlug(model)] : undefined;
+        if (probeStartedAt !== undefined && latest && latest.status !== 'clean' && (latest.lastTestedAt ?? 0) >= probeStartedAt) return;
         rec.opencodeStatus = 'clean';
         delete rec.opencodeCooldownUntil;
         if (model) {
@@ -810,13 +813,14 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
         const worker = async () => {
             while (next < queue.length && !huntAbort.signal.aborted) {
                 const node = queue[next++];
+                const probeStartedAt = Date.now();
                 const res: ProxyProbeResult = await opts.probeNode(node, huntAbort.signal).catch(() => ({ ok: false }));
                 if (winner || huntAbort.signal.aborted) return;
                 tested++;
                 if (res.ok) {
                     winner = { node, latencyMs: res.latencyMs ?? opts.reputation.get(node.id, node.server).latencyMs };
                     if (opts.mode === 'opencode') {
-                        opts.reputation.markOpenCodeClean(node.id, node.server, winner.latencyMs, undefined, probeModel);
+                        opts.reputation.markOpenCodeClean(node.id, node.server, winner.latencyMs, undefined, probeModel, probeStartedAt);
                     } else if (typeof winner.latencyMs === 'number') {
                         opts.reputation.recordLatency(node.id, node.server, winner.latencyMs);
                     }

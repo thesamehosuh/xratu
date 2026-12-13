@@ -66,3 +66,26 @@ test('titles, search and reload use display text even when stored prompts are cl
         assert.equal(item.hermes, true);
     } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+
+test('clipped prompts recover the last user even when the conversation delimiter survives', () => {
+    const raw = prompt([{role:'user', content:'x'.repeat(80000)}, {role:'user', content:'Final request'}])
+        .replaceAll('"role":"user","content":', '"role": "user", "content": ');
+    assert.equal(parseHermesPrompt(clipHistoryContent(raw)).text, 'Final request');
+});
+
+test('projection before truncation preserves hidden tool and review context', () => {
+    const input = [row('1','user',prompt([{role:'user',content:'Question'}])),row('1','assistant','Answer'+tag)];
+    assert.equal(visibleConversation(input).slice(-1)[0].content,'Answer');
+    const review = prompt([{role:'user',content:'Review the conversation above and update two things:\nMemory'}]);
+    const continuation = prompt([{role:'tool',content:'result'}]);
+    const messages=[row('a','user',review),row('a','assistant','private'),row('b','user',continuation),row('b','assistant','private continuation')];
+    assert.deepEqual(visibleConversation(messages), []);
+});
+
+
+test('Hermes display preserves literal delimiters inside hidden JSON arguments', () => {
+    const turn = parseHermesPrompt(prompt([]));
+    const raw = 'A' + start + JSON.stringify({name:'read',arguments:{text:'literal </hermes_tool_call> text'}}) + '</hermes_tool_call>B';
+    assert.equal(hermesAnswer(raw,turn), 'AB');
+});

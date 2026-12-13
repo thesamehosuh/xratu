@@ -1,4 +1,5 @@
-import { copyFile, lstat, mkdtemp, rm } from 'node:fs/promises';
+import { readBoundedFile } from '../tooling/boundedRead';
+import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isIP } from 'node:net';
@@ -96,12 +97,32 @@ export function v2rayProfiles(subscriptions: unknown[], profiles: unknown[]) {
 export async function readV2rayDatabase(file: string) {
     const stat = await lstat(file).catch(() => null);
     if (!stat?.isFile() || !stat.size || stat.size > 64 * 1024 * 1024) return [];
-    const dir = await mkdtemp(path.join(tmpdir(), 'xratu-v2ray-'));
+    let dir: string | undefined;
     try {
+        const limit = 64 * 1024 * 1024;
+        const read = async (target: string) => {
+            try {
+                const bytes = await readBoundedFile(target, limit, true);
+                if (bytes.length > limit) throw new Error('Database snapshot exceeds limit');
+                return bytes;
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT' && target.endsWith('-wal')) return Buffer.alloc(0);
+                throw error;
+            }
+        };
+        let data: Buffer | undefined, wal: Buffer | undefined;
+        // Accept only matching generations. A busy client can be rescanned later.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const main = await read(file), journal = await read(file + '-wal');
+            if (main.equals(await read(file)) && journal.equals(await read(file + '-wal'))) {
+                data = main; wal = journal; break;
+            }
+        }
+        if (!data || !wal) return [];
+        dir = await mkdtemp(path.join(tmpdir(), 'xratu-v2ray-'));
         const snapshot = path.join(dir, 'profiles.db');
-        await copyFile(file, snapshot);
-        const wal = await lstat(file + '-wal').catch(() => null);
-        if (wal?.isFile() && wal.size && wal.size <= 64 * 1024 * 1024) await copyFile(file + '-wal', snapshot + '-wal');
+        await writeFile(snapshot, data, { mode: 0o600 });
+        if (wal.length) await writeFile(snapshot + '-wal', wal, { mode: 0o600 });
         const { DatabaseSync } = await import('node:sqlite');
         const db = new DatabaseSync(snapshot, { readOnly: true, allowExtension: false });
         try {
@@ -119,6 +140,6 @@ export async function readV2rayDatabase(file: string) {
     } catch {
         return [];
     } finally {
-        await rm(dir, { recursive: true, force: true });
+        if (dir) await rm(dir, { recursive: true, force: true });
     }
 }

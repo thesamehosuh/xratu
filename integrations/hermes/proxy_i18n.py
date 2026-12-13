@@ -6,6 +6,23 @@ from hermes_cli.config import load_config_readonly
 # Hermes does not ship a Persian catalog yet. Also honor an explicit fa
 # preference in display.language when its global resolver falls back to en.
 LABELS = {
+    'choose_empty': ('{title} No choices are available. Configure this engine/provider in Xratu first.', '{title} گزینه ای نیست. اول این موتور یا ارائه دهنده رو توی خراتو تنظیم کن.'),
+    'setup_cancel': ('Cancel (keep current settings)', 'لغو (حفظ تنظیمات فعلی)'),
+    'choice': ('Choice: ', 'انتخاب: '),
+    'setup_connect': ('Connecting to Xratu (starting xratu serve in the background if needed)...', 'در حال اتصال به خراتو…'),
+    'not_installed': (' — not installed', ' — نصب نشده'),
+    'select_engine': ('Select Xratu engine:', 'موتور خراتو رو انتخاب کن:'),
+    'select_provider': ('Select provider:', 'ارائه دهنده رو انتخاب کن:'),
+    'select_model': ('Select model:', 'مدل رو انتخاب کن:'),
+    'catalog_warning': ('Catalog unavailable ({warning}); the saved model and custom entry remain available.', 'فهرست مدل ها در دسترس نیست ({warning}). مدل ذخیره شده و ورود مدل دلخواه در دسترسن.'),
+    'setup_selected': ('Xratu selected: {chain}', 'انتخاب خراتو: {chain}'),
+    'setup_cancelled': ('\nXratu setup cancelled; current selection kept.', '\nتنظیم خراتو لغو شد. انتخاب فعلی حفظ شد.'),
+    'setup_failed': ('Xratu setup failed: {error}', 'تنظیم خراتو انجام نشد: {error}'),
+    'pause_prefix': ('Xratu thread {sessionId} is waiting.', 'گفتگوی خراتو {sessionId} منتظره.'),
+    'pause_approval': ('To approve this batch once, reply `xratu:approve {approvalId}`. To deny it, reply `xratu:deny {approvalId}`.', 'برای تایید این دسته فقط یک بار، بفرست `xratu:approve {approvalId}`. برای رد کردنش بفرست `xratu:deny {approvalId}`.'),
+    'pause_answer': ('Reply `xratu:answer {questionId} {{"question-id":["answer"]}}`.', 'بفرست `xratu:answer {questionId} {{"question-id":["answer"]}}`.'),
+    'pause_secret': ("Complete the secret request in Xratu's own interface. Credentials must not be sent in this conversation. Then reply `xratu:resume`. Reply `xratu:cancel` to stop the run.", 'اطلاعات محرمانه رو توی خود خراتو وارد کن. اون ها رو توی این گفتگو نفرست. بعد بفرست `xratu:resume`. برای توقف اجرا بفرست `xratu:cancel`.'),
+
     'status_on': ('Proxy on · {node}', 'پروکسی روشنه · {node}'),
     'status_off': ('Proxy off', 'پروکسی خاموشه'),
     'saved_node': ('Saved choice · {node}', 'انتخاب قبلی · {node}'),

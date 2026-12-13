@@ -38,18 +38,42 @@ class Call:
 class Stream:
     def __init__(self, iterator, call):
         self.iterator, self.call = iterator, call
+        self.lock = threading.Lock()
+        self.closed = False
+        self.reading = False
 
     def __aiter__(self):
         return self
 
+    def _next(self):
+        with self.lock:
+            if self.closed:
+                return _END
+            if self.reading:
+                raise RuntimeError("Another stream read is already running")
+            self.reading = True
+        try:
+            return next(self.iterator, _END)
+        finally:
+            with self.lock:
+                self.reading = False
+                if self.closed:
+                    self.iterator.close()
+
     async def __anext__(self):
-        value = await self.call.run(next, self.iterator, _END)
+        value = await self.call.run(self._next)
         if value is _END:
             raise StopAsyncIteration
         return value
 
     async def aclose(self):
-        await asyncio.to_thread(self.iterator.close)
+        self.call.cancel()
+        def close():
+            with self.lock:
+                self.closed = True
+                if not self.reading:
+                    self.iterator.close()
+        await asyncio.to_thread(close)
 
     async def close(self):
         await self.aclose()

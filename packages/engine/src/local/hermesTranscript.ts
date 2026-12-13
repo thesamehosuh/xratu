@@ -31,7 +31,10 @@ export function parseHermesPrompt(prompt: string): HermesTurn | undefined {
         if (split >= 0) {
             const rows = JSON.parse(body.slice(split + delimiter.length));
             if (Array.isArray(rows)) last = rows.at(-1);
-        } else if (/\n\[\.\.\.clipped \d+ chars\.\.\.\]\n/.test(body) && body.endsWith(']')) {
+        }
+    } catch { /* Try the intact final object of a clipped prompt below. */ }
+    try {
+        if (!last && /\n\[\.\.\.clipped \d+ chars\.\.\.\]\n/.test(body) && body.endsWith(']')) {
             const start = body.lastIndexOf('{"role": "user", "content": ');
             if (start >= 0) last = JSON.parse(body.slice(start, -1));
         }
@@ -64,8 +67,20 @@ export function hermesAnswer(text: string, turn: HermesTurn, streaming = false):
         const start = text.indexOf(open, from);
         if (start < 0) break;
         visible += text.slice(from, start);
-        const end = text.indexOf(close, start + open.length);
+        let depth = 0, quoted = false, escaped = false, end = -1;
+        for (let i = start + open.length; i < text.length; i++) {
+            const char = text[i];
+            if (quoted) {
+                if (escaped) escaped = false;
+                else if (char === '\\') escaped = true;
+                else if (char === '"') quoted = false;
+            } else if (char === '"') quoted = true;
+            else if (char === '{' || char === '[') depth++;
+            else if ((char === '}' || char === ']') && --depth === 0) { end = i + 1; break; }
+        }
         if (end < 0) return visible;
+        while (/\s/.test(text[end] ?? '') && end < text.length) end++;
+        if (!text.startsWith(close, end)) return visible;
         from = end + close.length;
     }
     let tail = text.slice(from);
@@ -78,20 +93,26 @@ export function hermesAnswer(text: string, turn: HermesTurn, streaming = false):
 }
 
 export function visibleConversation<T extends Row>(rows: T[]): T[] {
-    const turns = new Map<string, HermesTurn>();
-    let reviewing = false;
-    for (const row of rows) {
-        const turn = hermesTurn(row);
-        if (!turn || !row.id) continue;
-        if (turn.review || turn.text) reviewing = Boolean(turn.review);
-        turns.set(row.id, reviewing ? { ...turn, review: true } : turn);
-    }
+    const turns = effectiveHermesTurns(rows);
     if (!turns.size) return rows;
     return rows.flatMap(row => {
         const turn = row?.id && turns.get(row.id);
         if (!turn) return [row];
         const content = row.role === 'user' ? turn.text : hermesAnswer(row.content ?? '', turn);
         if (!content.trim() && row.status === 'complete') return [];
-        return [{ ...row, content, steps: undefined, filesRead: undefined }];
+        return [{ ...row, hermes: turn, content, steps: undefined, filesRead: undefined }];
     });
+}
+
+export function effectiveHermesTurns(rows: Row[]): Map<string, HermesTurn> {
+    const turns = new Map<string, HermesTurn>();
+    let reviewing = false;
+    for (const row of rows) {
+        const turn = hermesTurn(row) ?? (row.role === 'assistant' ? row.hermes : undefined);
+        if (!turn || !row.id) continue;
+        if (turns.has(row.id)) continue;
+        if (turn.review || turn.text) reviewing = Boolean(turn.review);
+        turns.set(row.id, reviewing ? { ...turn, review: true } : turn);
+    }
+    return turns;
 }

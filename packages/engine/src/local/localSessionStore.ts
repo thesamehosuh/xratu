@@ -132,7 +132,7 @@ export function transcriptMetadata(uiHistory: LocalSessionSnapshot['uiHistory'])
     }
     const hermes = messages.some(hermesTurn);
     return {
-        ...(hermes && { hermes: true }), enginesUsed: [...engines], lastAssistantStatus,
+        hermes, enginesUsed: [...engines], lastAssistantStatus,
         messageCount: hermes ? visibleConversation(messages).length : messages.length,
     };
 }
@@ -515,6 +515,7 @@ function firstUserText(uiHistory: any[]): string | null {
  */
 export class LocalSessionStore {
     private readonly rootDir: string;
+    private readonly hermesClassification = new Map<string, { updatedAt: number; hermes: boolean }>();
     private readonly legacyPath: string;
     /** Promise-chain mutex: every mutating operation runs serialized.
      *  Two concurrent saves share ONE snapshot.json.tmp path, so an
@@ -656,7 +657,10 @@ export class LocalSessionStore {
         // without rewriting a user's saved conversations or custom titles.
         for (const item of items) {
             if (item.hermes !== undefined || (!item.renamed && !legacyHermesTitle(item.title))) continue;
+            const cached = this.hermesClassification.get(item.id);
+            if (cached?.updatedAt === item.updatedAt && !cached.hermes) continue;
             const old = await this.load(item.id);
+            if (old) this.hermesClassification.set(item.id, { updatedAt: item.updatedAt, hermes: old.uiHistory.some(hermesTurn) });
             if (!old || !Array.isArray(old.uiHistory) || !old.uiHistory.some(hermesTurn)) continue;
             item.hermes = true;
             item.messageCount = visibleConversation(old.uiHistory).length;

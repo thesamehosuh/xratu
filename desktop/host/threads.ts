@@ -1,3 +1,4 @@
+import { effectiveHermesTurns } from '../../packages/engine/src/local/hermesTranscript';
 import { parseHermesPrompt } from '../../packages/engine/src/local/hermesTranscript';
 import { parseTaskListArgs, taskListProgress, type TaskListItem } from '../../packages/engine/src/taskList';
 import { clampModeToLimit, isModeWithinLimit, type ApiModeLimit } from '../shared/api-contracts';
@@ -509,10 +510,11 @@ function buildThreadSnapshot(
         serviceTier?: CliServiceTier;
     },
 ): ThreadSnapshot {
+    const hermesContexts = effectiveHermesTurns(snapshot?.uiHistory ?? []);
     const messages = (snapshot?.uiHistory ?? []).slice(-40).flatMap((raw) => {
         const parsed = storedMessage.safeParse(raw);
         if (!parsed.success) return [];
-        const message = { ...parsed.data };
+        const message = { ...parsed.data, ...(hermesContexts.get(parsed.data.id) && { hermes: hermesContexts.get(parsed.data.id) }) };
         delete message.checkpoint;
         delete message.checkpoints;
         if (message.edit && ['pending', 'approved', 'restoring'].includes(message.edit.state)) {
@@ -6142,7 +6144,6 @@ export class Threads {
                                 && threadRoute === 'opencode-smart'
                                 && cliAttempt < maxCliProxyRotations
                                 && isBuiltInProxyActive()
-                                && normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin).opencodeSmartRotation
                             ) {
                                 const retryClassified = classifyOpenCodeCliRetryError(ev.message);
                                 if (retryClassified.rotatable && (retryClassified.kind === 'rate_limited' || retryClassified.kind === 'geo_blocked' || retryClassified.kind === 'dead')) {
@@ -6343,8 +6344,6 @@ export class Threads {
                     }
                     const failedText = cliErr || (lastRes.exitCode !== 0 ? (lastRes.stderr || lastRetryErr) : '');
                     const producedOutput = run.text.length > textLenBeforeAttempt || cliToolCallCount > toolsBeforeAttempt;
-                    const netCfg = getActiveNetworkConfig();
-                    const builtinCfg = normalizeBuiltinProxyConfig(netCfg.builtin);
                     const mihomo = getMihomoManager();
                     const isTrackableOpenCodeCliFailure = isOpenCodeFreeCliTurn
                         && Boolean(failedText)
@@ -6353,7 +6352,7 @@ export class Threads {
                     if (isTrackableOpenCodeCliFailure && mihomo) {
                         const classified = classifyOpenCodeCliRetryError(failedText);
                         if (classified.rotatable && (classified.kind === 'rate_limited' || classified.kind === 'geo_blocked' || classified.kind === 'dead')) {
-                            if (threadRoute === 'opencode-smart' && builtinCfg.opencodeSmartRotation && cliAttempt < maxCliProxyRotations) {
+                            if (threadRoute === 'opencode-smart' && cliAttempt < maxCliProxyRotations) {
                                 // Auto-rotate on free-model quota/rate limit OR regional geo-block.
                                 // Hunt silently (pill shows live finding state) and automatically
                                 // resume the thread on a clean exit IP.
@@ -6815,7 +6814,7 @@ export class Threads {
                                         if (!resolved) return false;
                                         const current = resolveNativeOpenCodeRouteNode(mihomo, threadRoute, builtinCfg);
                                         if (resolved.effectiveRoute === 'opencode-smart' && current.effectiveRoute === 'opencode-smart'
-                                            && current.nodeId === resolved.nodeId && builtinCfg.opencodeSmartRotation) {
+                                            && current.nodeId === resolved.nodeId) {
                                             const outcome = await mihomo.huntWorkingNode({
                                                 target: 'opencode',
                                                 reason: oc.kind === 'geo_blocked' ? 'geo_block' : oc.kind === 'dead' ? 'proxy_error' : 'opencode_limit',
