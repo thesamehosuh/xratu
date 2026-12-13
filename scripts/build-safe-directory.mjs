@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, copyFile } from 'node:fs/promises';
+import { mkdir, copyFile, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,5 +16,14 @@ const result = spawnSync(process.execPath, args, { stdio: 'inherit' });
 if (result.status !== 0) process.exit(result.status ?? 1);
 for (const target of ['out/desktop/host', 'out/checks']) {
     await mkdir(path.join(root, target), { recursive: true });
-    await copyFile(path.join(root, 'desktop/native/build/Release/safe_directory.node'), path.join(root, target, 'safe_directory.node'));
+    // A concurrent test or desktop process can still have the old addon mapped.
+    // Publish a new file without truncating the image that process is using.
+    const destination = path.join(root, target, 'safe_directory.node');
+    const temporary = destination + '.' + randomUUID() + '.tmp';
+    try {
+        await copyFile(path.join(root, 'desktop/native/build/Release/safe_directory.node'), temporary);
+        await rename(temporary, destination);
+    } finally {
+        await rm(temporary, { force: true });
+    }
 }

@@ -421,6 +421,16 @@ async function main(): Promise<void> {
             defaultLocale,
             allowLocalAutoAuth: flagBool(flags, 'no-local-auto-auth') ? false : undefined,
         });
+        // A launcher may terminate us immediately after receiving readiness.
+        const stopped = new Promise<void>((resolve, reject) => {
+            const stop = () => {
+                process.removeListener('SIGINT', stop);
+                process.removeListener('SIGTERM', stop);
+                void core.shutdown().then(resolve, reject);
+            };
+            process.once('SIGINT', stop);
+            process.once('SIGTERM', stop);
+        });
         if (process.send && process.connected) {
             process.send({ ready: true, dataDir: dataDirectory, ...status }, () => {
                 if (process.connected) process.disconnect();
@@ -437,16 +447,7 @@ async function main(): Promise<void> {
                 + `  Data: ${dataDirectory}\n`,
             );
         }
-        await new Promise<void>((resolve) => {
-            let stopping = false;
-            const stop = () => {
-                if (stopping) return;
-                stopping = true;
-                void core.shutdown().finally(resolve);
-            };
-            process.once('SIGINT', stop);
-            process.once('SIGTERM', stop);
-        });
+        await stopped;
         return;
     }
 

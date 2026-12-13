@@ -176,15 +176,29 @@ test('background serve starts one profile server for concurrent launchers and re
         const state = await discoverRuntimeState(dataDir);
         pid ??= state?.pid;
         if (pid) {
-            await new Promise<void>((resolve, reject) => {
-                const timer = setTimeout(() => { watcher.close(); reject(new Error('Background server did not release its profile')); }, 10_000);
-                const watcher = watch(dataDir, () => {
-                    void readFile(path.join(dataDir, 'xratu-service.lock')).catch(() => {
-                        clearTimeout(timer); watcher.close(); resolve();
-                    });
+            // On macOS directory notifications can coalesce or miss the unlink.
+            // Watch the lock inode and verify the actual postcondition even if
+            // the notification never arrives. Only ENOENT proves release.
+            const lock = path.join(dataDir, 'xratu-service.lock');
+            const watcher = watch(lock);
+            try {
+                const changed = new Promise<void>((resolve, reject) => {
+                    watcher.once('change', () => resolve());
+                    watcher.once('error', reject);
                 });
-                process.kill(pid!, 'SIGTERM');
-            });
+                process.kill(pid, 'SIGTERM');
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    await Promise.race([changed, new Promise<void>(resolve => {
+                        timer = setTimeout(resolve, 10_000);
+                    })]);
+                } finally {
+                    clearTimeout(timer);
+                }
+                await assert.rejects(readFile(lock), { code: 'ENOENT' }, 'Background server did not release its profile');
+            } finally {
+                watcher.close();
+            }
         }
         await rm(dataDir, { recursive: true, force: true });
     }
