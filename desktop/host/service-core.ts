@@ -502,7 +502,7 @@ const externalApiServer = new ExternalApiServer(
         dataDir: boot[0],
         headless: options.headless,
         nativeHostPid: options.nativeHostPid,
-        handle: (cmd, external) => handle(cmd, external),
+        handle: (cmd, external, signal) => handle(cmd, external, signal),
         subscribeEvents,
         getCurrentEventSeq: () => eventSeq,
         getCapabilities: () => ({

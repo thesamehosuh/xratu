@@ -585,8 +585,30 @@ test('marketplace directory capabilities reject links and preserve pinned destin
             assert.deepEqual(await fs.readdir(path.join(root, 'outside')), []);
             assert.throws(() => pinned.child('stage'));
         }
+        if (process.platform === 'win32') {
+            await assert.rejects(fs.rename(path.join(root, 'stage'), path.join(root, 'moved')));
+        }
         stage.close();
+        if (process.platform === 'win32') {
+            pinned.move('stage', pinned, 'moved');
+            assert.equal(await fs.readFile(path.join(root, 'moved/script.sh'), 'utf8'), 'echo safe');
+            await fs.symlink(path.join(root, 'moved'), path.join(root, 'junction'), 'junction');
+            assert.throws(() => pinned.child('junction'));
+        }
         const existing = pinned.child('existing', true); existing.close();
-        assert.throws(() => pinned.move(process.platform === 'win32' ? 'stage' : 'original', pinned, 'existing'));
+        assert.throws(() => pinned.move(process.platform === 'win32' ? 'moved' : 'original', pinned, 'existing'));
     } finally { stage.close(); pinned.close(); await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('skill saves enforce the UTF-8 byte limit and preserve an existing file on rejection', async t => {
+    const { saveSkillContent, MAX_RAW_FILE_BYTES } = await import('../../packages/engine/src/skills');
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-skill-bytes-')));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dir = path.join(root, '.xratu/skills/demo');
+    await fs.mkdir(dir, { recursive: true });
+    const content = 'ش'.repeat(MAX_RAW_FILE_BYTES / 2);
+    assert.equal(await saveSkillContent(dir, content, { workspaceRoot: root }), true);
+    assert.equal(await fs.readFile(path.join(dir, 'SKILL.md'), 'utf8'), content);
+    await assert.rejects(saveSkillContent(dir, content + 'ش', { workspaceRoot: root }), /UTF-8 byte limit/);
+    assert.equal(await fs.readFile(path.join(dir, 'SKILL.md'), 'utf8'), content);
 });

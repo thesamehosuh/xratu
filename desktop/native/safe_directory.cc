@@ -408,10 +408,32 @@ static napi_value move(napi_env env, napi_callback_info info) {
     auto to = directory(env, args[2]);
     auto dest = name(env, args[3]);
 #ifdef _WIN32
-    if (!MoveFileExW((from->path / std::filesystem::u8path(source)).c_str(),
-                     (to->path / std::filesystem::u8path(dest)).c_str(),
-                     MOVEFILE_WRITE_THROUGH))
+    HANDLE sourceHandle = CreateFileW(
+        (from->path / std::filesystem::u8path(source)).c_str(),
+        DELETE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (sourceHandle == INVALID_HANDLE_VALUE)
+      fail("Open rename source");
+    auto destination = std::filesystem::u8path(dest).wstring();
+    std::vector<char> storage(sizeof(FILE_RENAME_INFO) +
+                              destination.size() * sizeof(wchar_t));
+    auto rename = reinterpret_cast<FILE_RENAME_INFO *>(storage.data());
+    rename->ReplaceIfExists = FALSE;
+    rename->RootDirectory = to->handle;
+    rename->FileNameLength =
+        static_cast<DWORD>(destination.size() * sizeof(wchar_t));
+    memcpy(rename->FileName, destination.data(), rename->FileNameLength);
+    BOOL moved =
+        SetFileInformationByHandle(sourceHandle, FileRenameInfo, rename,
+                                   static_cast<DWORD>(storage.size()));
+    DWORD error = GetLastError();
+    CloseHandle(sourceHandle);
+    if (!moved) {
+      SetLastError(error);
       fail("Move directory");
+    }
 #elif defined(__linux__)
     if (syscall(SYS_renameat2, from->fd, source.c_str(), to->fd, dest.c_str(),
                 1))

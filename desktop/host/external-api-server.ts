@@ -265,7 +265,7 @@ export interface ExternalApiServerHost {
     readonly dataDir: string;
     readonly headless?: boolean;
     readonly nativeHostPid?: number;
-    handle(command: Command, external?: ExternalCallContext): Promise<Reply>;
+    handle(command: Command, external?: ExternalCallContext, signal?: AbortSignal): Promise<Reply>;
     subscribeEvents(listener: (event: ServiceEvent) => void): () => void;
     getCurrentEventSeq(): number;
     getCapabilities(): ExternalApiCapabilities;
@@ -1019,11 +1019,17 @@ export class ExternalApiServer {
             }
 
             const seqBefore = this.host.getCurrentEventSeq();
-            const reply = await this.host.handle(cmd, {
+            const admission = new AbortController();
+            const disconnected = () => { if (!res.writableEnded) admission.abort(); };
+            res.once('close', disconnected);
+            if (res.destroyed) admission.abort();
+            let reply: Reply;
+            try { reply = await this.host.handle(cmd, {
                 callerId: activeCaller.id,
                 scopes: activeCaller.scopes,
                 modeLimit: effectiveLimit,
-            });
+            }, admission.signal); } finally { res.removeListener('close', disconnected); }
+            if (res.destroyed) return;
             sendJson(res, 200, reply, {
                 'X-Xratu-Event-Seq': String(this.host.getCurrentEventSeq()),
                 'X-Xratu-Event-Seq-Before': String(seqBefore),

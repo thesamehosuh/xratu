@@ -472,7 +472,7 @@ export function buildProxyEnvForSubprocess(
     }
 
     if (currentConfig.proxyMode === 'builtin' && subsystem === 'threads' && effectiveSpec.startsWith('node:')) {
-        return proxyEnvForUrl(baseEnv, requireThreadNode(effectiveSpec.slice(5)));
+        return proxyEnvForUrl(baseEnv, requireThreadNode(effectiveSpec.slice(5)), effectiveNoProxy());
     }
     let proxyUrl: string | null = null;
     if (opts?.isClaudeCli) {

@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { cliInstallPaths, installHermesIntegration, refreshCliInstallation, type CliInstallOptions } from '../host/cli-install';
+import { cliInstallPaths, managedCliInvocation, installHermesIntegration, refreshCliInstallation, type CliInstallOptions } from '../host/cli-install';
 
 function runInstalled(options: CliInstallOptions): string {
     return process.platform === 'win32'
@@ -166,5 +166,46 @@ test('Hermes-managed Xratu stays a single installation across Desktop updates an
         f.bundle('two');
         assert.deepEqual(refreshCliInstallation(f.options).warnings, []);
         assert.deepEqual(fs.readdirSync(path.join(home, 'plugins')), []);
+    } finally { f.clean(); }
+});
+
+test('obsolete plugin cleanup preserves linked ancestors and permits ordinary directories', () => {
+    for (const linked of [false, true]) {
+        const f = fixture();
+        try {
+            const home = path.join(f.dir, 'hermes');
+            const payload = path.join(f.options.source, 'integrations/hermes');
+            f.write('integrations/hermes/provider/lib/old.py', 'owned');
+            f.write('integrations/hermes/provider/.xratu-managed.json', JSON.stringify({ version: '1', files: {
+                '__init__.py': createHash('sha256').update('one').digest('hex'),
+                'lib/old.py': createHash('sha256').update('owned').digest('hex'),
+            } }));
+            installHermesIntegration(payload, f.options.root, home);
+            const plugin = path.join(home, 'plugins/model-providers/xratu');
+            const outside = path.join(f.dir, 'outside'); fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, 'old.py'), 'owned');
+            if (linked) {
+                fs.rmSync(path.join(plugin, 'lib'), { recursive: true });
+                fs.symlinkSync(outside, path.join(plugin, 'lib'), process.platform === 'win32' ? 'junction' : 'dir');
+            }
+            fs.rmSync(path.join(payload, 'provider/lib'), { recursive: true });
+            f.bundle('two');
+            if (linked) assert.throws(() => installHermesIntegration(payload, f.options.root, home), /symlink/);
+            else { installHermesIntegration(payload, f.options.root, home); assert.equal(fs.existsSync(path.join(plugin, 'lib/old.py')), false); }
+            assert.equal(fs.readFileSync(path.join(outside, 'old.py'), 'utf8'), 'owned');
+        } finally { f.clean(); }
+    }
+});
+
+
+test('Hermes can invoke the installed Windows launcher with literal spaced data directory arguments', () => {
+    const f = fixture();
+    try {
+        f.write('xratu-cli.cjs', 'process.stdout.write(JSON.stringify(process.argv.slice(2)))');
+        const bin = path.join(f.dir, 'windows path 100%/xratu.cmd');
+        refreshCliInstallation({ ...f.options, bin, platform: 'win32' });
+        const args = ['serve', '--data-dir', path.join(f.dir, 'profile with spaces & %literal%')];
+        const invocation = managedCliInvocation(bin, args, 'win32');
+        const result = execFileSync(invocation.file, invocation.args, { env: invocation.env, encoding: 'utf8' });
+        assert.deepEqual(JSON.parse(result), args);
     } finally { f.clean(); }
 });

@@ -6791,8 +6791,14 @@ export class Threads {
                         },
                         isOpenCodeFree: isOpenCodeFreeNativeTurn,
                         onRouteResolved: decision => {
+                            if (!isOpenCodeFreeNativeTurn) { attemptedRoute = undefined; return; }
                             if (decision.effectiveRoute === 'direct') attemptedRoute = { nodeId: 'DIRECT', nodeName: 'Direct', effectiveRoute: 'direct' };
-                            else if (!decision.usingBuiltIn) attemptedRoute = undefined;
+                            else {
+                                const mgr = decision.usingBuiltIn ? getMihomoManager() : null;
+                                const route = this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                                attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, route,
+                                    normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin)) : undefined;
+                            }
                         },
                     });
                     const effectiveWindow = runtimeMeta.contextWindow;

@@ -1641,6 +1641,8 @@ test('Claude Code static-IP proxy guards, env sanitization, and scheduled routin
                 isClaudeCli: true,
             });
             assert.match(pinnedEnv.HTTPS_PROXY ?? '', new RegExp(`n-${enabledNodeId}`));
+            assert.ok(pinnedEnv.NO_PROXY?.includes('localhost'));
+            assert.equal(pinnedEnv.NO_PROXY, pinnedEnv.no_proxy);
 
             assert.throws(() => buildProxyEnvForSubprocess('node:does-not-exist', {}, {
                 subsystem: 'threads',

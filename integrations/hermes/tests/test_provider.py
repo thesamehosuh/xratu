@@ -152,6 +152,15 @@ class ProviderTests(unittest.TestCase):
         result = self.client.create(model=model, messages=[{'role':'user','content':'TEST:CONNECTION'}])
         self.assertEqual(result.choices[0].message.content, 'fixture:CONNECTION — سلام')
 
+    def test_native_engine_profile_rejects_connection_override(self):
+        model = next(value for value in PROFILE.fetch_models() if value.startswith('connection/'))
+        native = get_provider_profile('xratu-codex').create_client()
+        try:
+            with self.assertRaisesRegex(Exception, 'Connection-qualified models require the Xratu native provider'):
+                native.create(model=model, messages=[{'role': 'user', 'content': 'TEST:CONFLICT'}])
+        finally:
+            native.close()
+
     def test_native_thread_survives_new_client_without_replaying_the_history(self):
         first = self.ask('TEST:FIRST')
         history = [{'role': 'user', 'content': 'TEST:FIRST'}, assistant(first)]

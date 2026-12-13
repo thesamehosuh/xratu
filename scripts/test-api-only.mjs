@@ -129,6 +129,20 @@ try {
     await assert.rejects(() => native.proxy.listNodes(), error => error.code === 'proxy_vault_locked');
     assert.equal(await readFile(vault, 'utf8'), saved);
     await stop();
+    await start(process.execPath, [cli, 'serve', '--data-dir', dataDir, '--port', '0', '--mode-limit', 'full', '--json']);
+    const crashClient = await XratuClient.connect({ dataDir });
+    const crashHealth = await crashClient.health();
+    const serviceIdentity = captureIdentity(crashHealth.pid);
+    assert.ok(serviceIdentity && processIdentityStatus(serviceIdentity) === 'same');
+    const crashed = once(child, 'exit');
+    process.kill(crashHealth.pid, 'SIGKILL');
+    let crashTimeout;
+    try {
+        const [code] = await Promise.race([crashed, new Promise((_, reject) => {
+            crashTimeout = setTimeout(() => reject(new Error('CLI survived service loss')), 7000);
+        })]);
+        assert.notEqual(code, 0, 'Service loss must propagate a failing native host/CLI exit');
+    } finally { clearTimeout(crashTimeout); }
     console.log('API-only service and CLI: keyring broker, SDK proxy off, locked-vault preservation, on-demand core and graceful shutdown passed.');
 } finally {
     clearTimeout(timeout);

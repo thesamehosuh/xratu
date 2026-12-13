@@ -559,6 +559,13 @@ test('SDK + MCP: multi-turn wait() on same thread never returns stale Turn 1 rep
         assert.notEqual(detached[0].sessionId, detached[1].sessionId);
         assert.equal((await client.snapshot()).projects.find(p => p.id === project.id)?.sessionId, selectedBefore);
 
+        const planToken = await core.handle({ type: 'createApiToken', label: 'Plan run regression', scopes: ['read', 'operate'], modeLimit: 'plan' });
+        assert.equal(planToken.status, 'apiTokenCreated');
+        const planClient = await XratuClient.connect({ dataDir, token: planToken.token });
+        const planRun = await planClient.threads.run({ projectId: project.id, prompt: 'Plan admission', mode: 'plan', proxyRoute: 'direct' });
+        assert.equal((await planRun.wait({ timeoutMs: 15_000 })).outcome, 'completed');
+        step = 0;
+
         // Turn 1 via easy `ask()` helper.
         const turn1 = await client.ask('First turn', { projectId: project.id, mode: 'ask', timeoutMs: 15_000 });
         assert.equal(turn1.outcome, 'completed');
@@ -1354,4 +1361,41 @@ test('MCP-SYNC-1 & WIN-CLI-1: external mutations broadcast snapshotChanged and `
         await core.shutdown();
         await rm(tmp, { recursive: true, force: true });
     }
+});
+
+test('HTTP disconnection aborts admission before a delayed command can activate', async t => {
+    const { ExternalApiServer } = await import('../host/external-api-server');
+    const { defaultExternalApiConfig } = await import('../shared/api-contracts');
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-disconnect-'));
+    const entered = Promise.withResolvers<AbortSignal>();
+    const cancelled = Promise.withResolvers<void>();
+    const server = new ExternalApiServer({
+        dataDir, headless: true,
+        async handle(_command, _external, signal) {
+            assert.ok(signal);
+            entered.resolve(signal);
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            cancelled.resolve();
+            return { status: 'error', code: 'invalidRequest' };
+        },
+        subscribeEvents: () => () => undefined,
+        getCurrentEventSeq: () => 0,
+        getCapabilities: () => ({ browser: false, keyring: false }),
+    }, { ...defaultExternalApiConfig, enabled: true, port: 0, allowLocalAutoAuth: true });
+    t.after(async () => { await server.stop(); await rm(dataDir, { recursive: true, force: true }); });
+    await server.start();
+    const state = await discoverRuntimeState(dataDir);
+    assert.ok(state);
+    const secret = (await readFile(path.join(dataDir, 'local-api-secret'), 'utf8')).trim();
+    const abort = new AbortController();
+    const response = fetch(state.rpcUrl, { method: 'POST', signal: abort.signal,
+        headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'read' }) });
+    const rejected = assert.rejects(response);
+    const signal = await entered.promise;
+    abort.abort();
+    await rejected;
+    await Promise.race([cancelled.promise, new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('Admission did not cancel')), 3000); timer.unref();
+    })]);
+    assert.equal(signal.aborted, true);
 });
