@@ -33,7 +33,7 @@ function success(reply: Reply) {
 test('canonical folders, locale and MRU selection survive serialization and restart', async (t) => {
     const { root, data, folder, second, store } = await fixture(t);
     deepEqual(success(await store.handle({ type: 'read' })), {
-        projects: [], locale: 'en', selectedFolderAvailable: false,
+        projects: [], locale: 'en', selectedFolderAvailable: false, onboardingCompleted: false,
     });
 
     const alias = path.join(root, 'project alias');
@@ -543,4 +543,20 @@ test('project settings target one ID, survive restart, and archive without losin
     equal(reopened.projects.at(0)?.id, opened.id);
     equal(reopened.otherProjects, undefined);
     equal((await restarted.handle({ ...target, projectId: randomUUID(), patch })).status, 'error');
+});
+
+test('onboarding completion survives removing the last project and a failed settings read', async t => {
+    const { data, folder, store } = await fixture(t);
+    equal(success(await store.handle({ type: 'read' })).onboardingCompleted, false);
+    const opened = success(await store.handle({ type: 'open', path: folder }));
+    equal(opened.onboardingCompleted, true);
+    const file = path.join(data, 'projects.json');
+    const saved = await readFile(file, 'utf8');
+    await writeFile(file, '{broken');
+    equal((await store.handle({ type: 'read' })).status, 'error');
+    equal(await readFile(file, 'utf8'), '{broken');
+    await writeFile(file, saved);
+    const removed = success(await store.handle({ type: 'removeProject', id: opened.projects[0].id }));
+    equal(removed.projects.length, 0);
+    equal(success(await new ProjectStore(data, 'en').handle({ type: 'read' })).onboardingCompleted, true);
 });

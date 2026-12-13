@@ -5,7 +5,7 @@ import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
 import { isAllowedModelEndpoint, isLocalModelEndpoint } from '../shared/model-connection';
 import type { ProxyRouteSpec } from '../shared/network';
-import { getProxyDispatcherForUrlAsync } from './network-policy';
+import { getProxyDispatcherForUrlAsync, type ResolvedRouteDecision } from './network-policy';
 
 // Route only public addresses for a direct hosted provider. Node checks these exact
 // addresses when opening a socket, including when reconnecting after DNS changes.
@@ -78,6 +78,7 @@ function isAllowedDiscoveryPath(base: URL, target: URL): boolean {
 }
 
 export interface ModelTransportOptions {
+    onRouteResolved?: (decision: ResolvedRouteDecision) => void;
     allowDiscoveryPaths?: boolean;
     route?: ProxyRouteSpec;
     routeResolver?: () => ProxyRouteSpec;
@@ -109,6 +110,7 @@ export function modelTransport(
             ? (isLoopbackHostname(base.hostname) ? loopback : localLan)
             : ((await getProxyDispatcherForUrlAsync(target.href, route, {
                 subsystem: 'threads',
+                onResolved: options?.onRouteResolved,
                 ...(options?.isOpenCodeFree !== undefined ? { isOpenCode: options.isOpenCodeFree } : {}),
                 ...(options?.isOpenCodeFree ? { providerScope: 'opencode-free' as const } : {}),
             })) ?? hosted);

@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 reviews:
-  # Keep executable source and tests within the review limit.
+  # Keep all application source within the review limit; omit metadata and selected fixture suites.
   path_filters:
     - "!.gitignore"
     - "!README.fa.md"
@@ -21,3 +21,10 @@ reviews:
     - "!desktop/renderer/app.css"
     - "!eslint.config.mjs"
     - "!packages/sdk/package.json"
+    - "!package-lock.json"
+    - "!desktop/native/binding.gyp"
+    - "!integrations/hermes/tests/catalog_lifecycle.py"
+    - "!integrations/hermes/tests/server-fixture.mjs"
+    - "!desktop/test/packaged-smoke.cjs"
+    - "!desktop/test/window.cjs"
+    - "!webview-ui/test/cli-ui.test.tsx"

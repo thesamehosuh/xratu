@@ -221,7 +221,7 @@ const bridge: WorkspaceBridge = {
         readThread.parse({ type: 'readThread', projectId: id, ...(sessionId ? { sessionId } : {}) })),
     setComposerModel: (projectId, sessionId, selection) => invoke(channels.setComposerModel,
         setComposerModel.parse({ type: 'setComposerModel', projectId, sessionId, selection })),
-    listThreads: (id, offset) => invoke(channels.listThreads, listThreads.parse({ type: 'listThreads', projectId: id, offset })),
+    listThreads: (id, offset, snapshotId) => invoke(channels.listThreads, listThreads.parse({ type: 'listThreads', projectId: id, offset, ...(snapshotId && { snapshotId }) })),
     selectThread: (id, sessionId) => invoke(channels.selectThread, selectThread.parse({ type: 'selectThread', projectId: id, sessionId })),
     newThread: (id) => invoke(channels.newThread, newThread.parse({ type: 'newThread', projectId: id })),
     renameThread: (id, sessionId, title) => invoke(channels.renameThread,

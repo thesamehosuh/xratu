@@ -65,3 +65,7 @@ Remaining SDK limitation: high-level run options have no image/file attachment
 fields, although `startTurn` RPC has them. The plugin reports text-only support
 instead of dropping attachments. Native secret-card permissions remain an
 intentional server boundary, not a missing SDK method.
+
+Review hardening also binds per-run proxy selection to admission, propagates cancellation during start/setup, and preserves stale approval ownership. Marketplace file operations use a private Node-API directory helper (repository-owned source, no third-party code) with descriptor-relative POSIX operations and pinned Windows ancestors. Builds require the platform C++ toolchain via node-gyp. Marketplace updates retain `.previous-*` directories under `.xratu/skills` for recovery, including edits from writers holding old descriptors. Failed `.install-*` stages are retained rather than recursively deleting a path another process could replace.
+
+Verification on Linux with Node 26.13.1 included 96 engine, 13 SDK, 176 host and 64 renderer tests, 67 Hermes tests, typecheck, lint, localization, Electron service smoke, and installer builds. npm ci used --ignore-scripts; the existing Electron distribution was restored before native and desktop builds. Windows/macOS native-helper verification remains with the PR matrix.

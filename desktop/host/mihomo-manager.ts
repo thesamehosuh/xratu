@@ -514,12 +514,16 @@ export class MihomoManager {
             ]).toString('utf8');
             const payload = JSON.parse(plain) as Partial<VaultPayload>;
             if (payload.version === 1 && Array.isArray(payload.subscriptions)) {
-                this.subscriptions = [];
-                for (const sub of payload.subscriptions) {
+                const loaded: StoredSubscriptionSecret[] = [];
+                const ordered = [...payload.subscriptions].sort((a, b) => Number(!!b.nodeAliases) - Number(!!a.nodeAliases) || Number(b.enabled) - Number(a.enabled));
+                for (const sub of ordered) {
+                    if (!sub || typeof sub.id !== 'string' || typeof sub.enabled !== 'boolean' || !Array.isArray(sub.nodes)
+                        || sub.nodes.some(node => !node || typeof node.id !== 'string' || !node.mihomo)) throw new Error('Invalid proxy profile');
                     const originals = new Map(Object.entries(sub.nodeAliases ?? {}).map(([original, alias]) => [alias, original]));
-                    this.assignProfileNodes(sub, sub.nodes.map(node => ({ ...node, id: originals.get(node.id) ?? node.id })));
-                    this.subscriptions.push(sub);
+                    this.assignProfileNodes(sub, sub.nodes.map(node => ({ ...node, id: originals.get(node.id) ?? node.id })), loaded);
+                    loaded.push(sub);
                 }
+                this.subscriptions = payload.subscriptions.map(sub => loaded.find(entry => entry.id === sub.id)!);
                 this.vaultState = 'unlocked';
             } else throw new Error('Invalid proxy vault');
         } catch {
@@ -600,9 +604,9 @@ export class MihomoManager {
 
     // Parser IDs are local to one payload. Preserve existing pins and only
     // disambiguate collisions, including with temporarily disabled profiles.
-    private assignProfileNodes(sub: StoredSubscriptionSecret, nodes: NormalizedProxyNode[]): void {
-        const used = new Set(this.subscriptions.filter(other => other !== sub).flatMap(other => other.nodes.map(n => n.id)));
-        const aliases: Record<string, string> = {};
+    private assignProfileNodes(sub: StoredSubscriptionSecret, nodes: NormalizedProxyNode[], pool = this.subscriptions): void {
+        const used = new Set(pool.filter(other => other !== sub).flatMap(other => [...other.nodes.map(n => n.id), ...Object.values(other.nodeAliases ?? {})]));
+        const aliases: Record<string, string> = { ...sub.nodeAliases };
         sub.nodes = nodes.map(node => {
             const original = node.id;
             let id = sub.nodeAliases?.[original] ?? original;
@@ -1212,7 +1216,16 @@ export class MihomoManager {
         }
     }
 
+    private readonly groupSelections = new Map<string, Promise<boolean>>();
     async selectGroupProxy(group: string, targetProxy: string): Promise<boolean> {
+        const previous = this.groupSelections.get(group) ?? Promise.resolve(true);
+        const next = previous.catch(() => false).then(() => this.putGroupProxy(group, targetProxy));
+        this.groupSelections.set(group, next);
+        void next.finally(() => { if (this.groupSelections.get(group) === next) this.groupSelections.delete(group); });
+        return next;
+    }
+
+    private async putGroupProxy(group: string, targetProxy: string): Promise<boolean> {
         if (!this.isRunning()) return false;
         try {
             const res = await this.controllerFetch(`/proxies/${encodeURIComponent(group)}`, {
@@ -1803,6 +1816,9 @@ export class MihomoManager {
 
         this.stagedExternalImport = null;
 
+        if (importedSubs === 0 && skipped === selected.length) {
+            return { status: this.getStatus(), importedCount: 0, skippedCount: skipped };
+        }
         if (importedSubs === 0) {
             throw new Error('Selected profiles contained no importable nodes (or could not be fetched).');
         }
@@ -1896,7 +1912,7 @@ export class MihomoManager {
         signal?: AbortSignal;
     }): Promise<BuiltInProxyStatus> {
         const wholePoolLatency = (!options?.target || options.target === 'general')
-            && !options?.nodeIds?.length && options?.limit === undefined;
+            && !options?.nodeIds?.length && options?.limit === undefined && !options?.signal;
         if (!wholePoolLatency) return this.runNodeTests(options);
         if (!this.poolLatencyTest) {
             this.poolLatencyTest = this.runNodeTests(options).finally(() => { this.poolLatencyTest = undefined; });
@@ -1915,10 +1931,10 @@ export class MihomoManager {
     }): Promise<BuiltInProxyStatus> {
         await this.initialize();
         if (!this.isRunning()) {
-            if (options?.passive) return this.getStatus();
+            if (options?.passive) return { ...this.getStatus(), probes: [] };
             await this.ensureCoreRunning();
         }
-        if (!this.isRunning()) return this.getStatus();
+        if (!this.isRunning()) return { ...this.getStatus(), probes: [] };
 
         const target = options?.target ?? 'general';
         const probeModel = target === 'opencode' ? normalizeOpenCodeModelSlug(options?.model) : undefined;
@@ -1937,26 +1953,28 @@ export class MihomoManager {
         const concurrency = useOpenCodeCli ? 3 : 8;
         const probeTimeout = useOpenCodeCli ? 25_000 : 10_000;
         const pool = probeModel && !options?.nodeIds?.length ? [...batch, OPENCODE_DIRECT_CANDIDATE] : batch;
+        const probes: { id: string; latencyMs: number | null; ok: boolean }[] = [];
         let next = 0;
         let completed = 0;
         const testNode = async (node: typeof pool[number]) => {
             if (!probeModel) {
                 const ms = await this.testNodeDelay(node.id, options?.signal, 'https://www.gstatic.com/generate_204', 4_000);
                 if (options?.signal?.aborted) return;
+                probes.push({ id: node.id, latencyMs: ms, ok: ms !== null });
                 this.reputation.recordLatency(node.id, node.server, ms);
                 return;
             }
             const key = openCodeReputationKey(probeModel, useOpenCodeCli);
+            const probeStartedAt = Date.now();
             const res = await this.probeOpenCodeThroughNode(node, {
                 endpoint: 'https://opencode.ai/zen/v1', model: probeModel, useOpenCodeCli,
             }, options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(probeTimeout)]) : AbortSignal.timeout(probeTimeout));
             if (options?.signal?.aborted) return;
+            probes.push({ id: node.id, latencyMs: res.latencyMs ?? null, ok: res.ok });
             if (res.ok) {
-                this.reputation.markOpenCodeClean(node.id, node.server, res.latencyMs, undefined, key);
+                this.reputation.markOpenCodeClean(node.id, node.server, res.latencyMs, undefined, key, probeStartedAt);
             } else if (res.kind) {
                 this.reputation.markOpenCodeFailed(node.id, node.server, res.kind, res.cooldownUntil, undefined, key);
-            } else {
-                this.reputation.clearOpenCodeResult(node.id, key);
             }
         };
         const worker = async () => {
@@ -1983,7 +2001,7 @@ export class MihomoManager {
             }
         }
         this.emitStatus();
-        return this.getStatus();
+        return { ...this.getStatus(), probes };
     }
 
     private setHuntActivity(activity: ProxyHuntActivity | null, autoClearMs?: number): void {
@@ -2168,7 +2186,12 @@ export class MihomoManager {
         const revision = this.routeRevision;
         if (this.activeHunt) {
             // Different models, threads and probe runtimes must never share a result.
-            await this.activeHunt.catch(() => undefined);
+            await new Promise<void>((resolve) => {
+                const finish = () => { input.signal?.removeEventListener('abort', finish); resolve(); };
+                input.signal?.addEventListener('abort', finish, { once: true });
+                if (input.signal?.aborted) finish();
+                void this.activeHunt!.then(finish, finish);
+            });
             if (input.signal?.aborted || (input.target === 'opencode' && this.routeRevision !== revision)) {
                 return { found: false, tested: 0, total: 0, reason: 'aborted' };
             }
@@ -2300,7 +2323,9 @@ export class MihomoManager {
                 await this.saveReputation();
                 return { ...outcome, found: false, nodeId: undefined, reason: 'aborted' };
             }
+            let committed = false;
             if (outcome.found && outcome.nodeId && appliesToGroup) {
+                if (cancellation?.signal.aborted || input.signal?.aborted) return { found: false, reason: 'aborted', tested: outcome.tested, total: outcome.total };
                 if (input.target === 'opencode') {
                     if (!await this.selectGroupProxy('XRATU-OPENCODE', outcome.nodeId)) {
                         onProgress({ state: 'error', targetLabel: probeModel ?? 'OpenCode', reason: input.reason,
@@ -2308,10 +2333,11 @@ export class MihomoManager {
                         await this.saveReputation();
                         return { found: false, reason: 'core_not_running', tested: outcome.tested, total: outcome.total };
                     }
+                    committed = true;
                     if (this.routeRevision !== revision) {
-                        if (this.opencodeNodeId) await this.selectGroupProxy('XRATU-OPENCODE', this.opencodeNodeId);
+                        // Newer route PUTs queue after this commit and retain their own pointer.
                         await this.saveReputation();
-                        return { found: false, reason: 'aborted', tested: outcome.tested, total: outcome.total };
+                        return outcome;
                     }
                     this.opencodeNodeId = outcome.nodeId;
                     await this.closeConnectionsForUserHost('opencode', 'opencode.ai');
@@ -2320,12 +2346,13 @@ export class MihomoManager {
                     const cfg = this.builtinConfig();
                     await this.opts.saveBuiltinConfig({ ...cfg, activeNodeId: outcome.nodeId });
                     await this.selectGroupProxy('XRATU-DEFAULT', outcome.nodeId);
+                    committed = true;
                 }
             }
 
             if (switched) onProgress(switched);
             await this.saveReputation();
-            if (cancellation?.signal.aborted || input.signal?.aborted) {
+            if (!committed && (cancellation?.signal.aborted || input.signal?.aborted)) {
                 return { found: false, reason: 'aborted', tested: outcome.tested, total: outcome.total };
             }
             this.emitStatus();

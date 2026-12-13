@@ -565,3 +565,28 @@ test('skills.sh preview binds a reviewed package to one project and verifies eve
     assert.deepEqual(await market.handle(await review(), other), { status: 'skillMarketError', reason: 'marketStorage' });
     assert.deepEqual(await fs.readdir(home), ['.xratu']);
 });
+
+test('marketplace directory capabilities reject links and preserve pinned destinations during replacement', async () => {
+    const { SafeDirectory } = await import('../host/safe-directory');
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-capability-')));
+    const pinned = SafeDirectory.pin(root);
+    const stage = pinned.child('stage', true);
+    try {
+        stage.write('script.sh', Buffer.from('echo safe'), true);
+        assert.equal(stage.read('script.sh', 100).toString(), 'echo safe');
+        assert.throws(() => stage.write('../escape', Buffer.from('unsafe')));
+        assert.throws(() => stage.write('script.sh', Buffer.from('overwrite')));
+        if (process.platform !== 'win32') {
+            await fs.rename(path.join(root, 'stage'), path.join(root, 'original'));
+            await fs.mkdir(path.join(root, 'outside'));
+            await fs.symlink(path.join(root, 'outside'), path.join(root, 'stage'));
+            stage.write('pinned.txt', Buffer.from('safe'));
+            assert.equal(await fs.readFile(path.join(root, 'original/pinned.txt'), 'utf8'), 'safe');
+            assert.deepEqual(await fs.readdir(path.join(root, 'outside')), []);
+            assert.throws(() => pinned.child('stage'));
+        }
+        stage.close();
+        const existing = pinned.child('existing', true); existing.close();
+        assert.throws(() => pinned.move(process.platform === 'win32' ? 'stage' : 'original', pinned, 'existing'));
+    } finally { stage.close(); pinned.close(); await fs.rm(root, { recursive: true, force: true }); }
+});

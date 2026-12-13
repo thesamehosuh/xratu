@@ -28,12 +28,12 @@
     "release:manifest": "node scripts/generate-release-manifest.mjs",
     "fetch:mihomo": "node scripts/fetch-mihomo.mjs",
     "build": "npm run build -w @xratu/engine && npm run build -w @xratu/sdk && npm run build:desktop",
-    "build:desktop": "esbuild desktop/host/main.ts desktop/host/preload.ts desktop/host/service.ts desktop/host/headless-server.ts desktop/host/xratu-cli.ts desktop/host/cli-install.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outdir=out/desktop/host --out-extension:.js=.cjs && node scripts/copy-bundled-skills.mjs out/desktop/host && node scripts/build-hermes-integration.mjs && vite build --config desktop/renderer/vite.config.mjs",
+    "build:desktop": "npm run build:native && esbuild desktop/host/main.ts desktop/host/preload.ts desktop/host/service.ts desktop/host/headless-server.ts desktop/host/xratu-cli.ts desktop/host/cli-install.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outdir=out/desktop/host --out-extension:.js=.cjs && node scripts/copy-bundled-skills.mjs out/desktop/host && node scripts/build-hermes-integration.mjs && vite build --config desktop/renderer/vite.config.mjs",
     "start": "node scripts/start-desktop.cjs",
     "package": "npm run build:desktop && electron-builder --publish never",
     "install:local": "node scripts/install-local.cjs",
     "test": "npm run build -w @xratu/engine && npm run test -w @xratu/engine && npm run test -w @xratu/sdk && npm run test:desktop && npm run test:webview && node scripts/test-localization.mjs",
-    "test:desktop": "esbuild desktop/host/xratu-cli.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outdir=out/desktop/host --out-extension:.js=.cjs && esbuild desktop/test/cli-install.test.ts desktop/test/project-store.test.ts desktop/test/file-read.test.ts desktop/test/harness.test.ts desktop/test/tool-hardening.test.ts desktop/test/workbench.test.ts desktop/test/ecosystem.test.ts desktop/test/orchestration.test.ts desktop/test/workflows.test.ts desktop/test/oauth.test.ts desktop/test/multi-engine-handoff.test.ts desktop/test/proxy-mihomo.test.ts desktop/test/slash-commands.test.ts desktop/test/turn-diff-tree.test.ts desktop/test/model-catalog.test.ts desktop/test/cli-sessions.test.ts desktop/test/antigravity-acp.test.ts desktop/test/external-api-sdk.test.ts desktop/test/engine-release-blockers.test.ts desktop/test/secret-requests.test.ts desktop/test/app-updater.test.ts --bundle --platform=node --outdir=out/checks --out-extension:.js=.cjs && node scripts/copy-bundled-skills.mjs out/checks && node --test out/checks/*.test.cjs",
+    "test:desktop": "npm run build:native && esbuild desktop/host/xratu-cli.ts --bundle --platform=node --format=cjs --target=node22 --external:electron --outdir=out/desktop/host --out-extension:.js=.cjs && esbuild desktop/test/cli-install.test.ts desktop/test/project-store.test.ts desktop/test/file-read.test.ts desktop/test/harness.test.ts desktop/test/tool-hardening.test.ts desktop/test/workbench.test.ts desktop/test/ecosystem.test.ts desktop/test/orchestration.test.ts desktop/test/workflows.test.ts desktop/test/oauth.test.ts desktop/test/multi-engine-handoff.test.ts desktop/test/proxy-mihomo.test.ts desktop/test/slash-commands.test.ts desktop/test/turn-diff-tree.test.ts desktop/test/model-catalog.test.ts desktop/test/cli-sessions.test.ts desktop/test/antigravity-acp.test.ts desktop/test/external-api-sdk.test.ts desktop/test/engine-release-blockers.test.ts desktop/test/secret-requests.test.ts desktop/test/app-updater.test.ts --bundle --platform=node --outdir=out/checks --out-extension:.js=.cjs && node scripts/copy-bundled-skills.mjs out/checks && node --test out/checks/*.test.cjs",
     "test:webview": "node scripts/run-webview-tests.mjs",
     "local-chat": "node packages/engine/out/localChat.js",
     "test:electron": "npm run build && node scripts/run-electron-smoke.cjs",
@@ -43,7 +43,8 @@
     "measure:startup": "npm run build -w @xratu/engine && node scripts/measure-startup.cjs",
     "test:hermes": "python3 integrations/hermes/scripts/test.py --xratu-source .",
     "package:hermes": "node scripts/package-hermes-catalog.mjs",
-    "test:hermes:catalog": "npm run package:hermes && python3 integrations/hermes/scripts/test.py --xratu-source . --catalog"
+    "test:hermes:catalog": "npm run package:hermes && python3 integrations/hermes/scripts/test.py --xratu-source . --catalog",
+    "build:native": "node scripts/build-safe-directory.mjs"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -66,6 +67,7 @@
     "typescript": "5.9.3",
     "typescript-eslint": "8.73.0",
     "vite": "7.3.8",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "node-gyp": "^12.2.0"
   }
 }

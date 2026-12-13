@@ -761,9 +761,10 @@ export class XratuClient {
                 ?? (options.builtinProxyEnabled !== undefined ? (options.builtinProxyEnabled ? 'inherit' : 'direct') : undefined)
                 ?? this.threadProxyRoutes.get(`${projectId}:${sessionId}`)
                 ?? (this.builtinProxyEnabled ? 'inherit' : 'direct');
-            await this.applyThreadProxyRoute(projectId, sessionId, route);
+
             const { reply, seqBefore: startSeq } = await this.rpcWithMeta({
                 type: 'startTurn',
+                proxyRoute: route,
                 projectId,
                 sessionId,
                 runId,

@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readBoundedFile, readBoundedFileSync } from '../../packages/engine/src/tooling/boundedRead';
-import { lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { readBoundedFileSync } from '../../packages/engine/src/tooling/boundedRead';
+import { realpath } from 'node:fs/promises';
+import os from 'node:os';
+import { SafeDirectory } from './safe-directory';
 import path from 'node:path';
 import { z } from 'zod';
 import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
 import {
-    MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_RAW_FILE_BYTES, NAME_RE, parseSkillMd, writableSkillRoot,
+    MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_RAW_FILE_BYTES, NAME_RE, parseSkillMd,
 } from '../../packages/engine/src/skills';
 import type { Command, Reply } from '../shared/contracts';
 import { marketReceipt, marketEntry, type BrowseSkills, type SkillPreview } from '../shared/ecosystem-contracts';
@@ -58,27 +60,29 @@ function blobHash(bytes: Buffer) {
 
 // An update is allowed only for the same publisher, after verifying the installed
 // tree. Treat extra files, empty subdirectories and links as local changes.
-async function assertUnmodified(target: string, source: string, expected: string) {
-    const receipt = readMarketReceipt(target);
-    if (receipt?.source !== source || receipt.revision !== expected) throw new MarketError('marketConflict');
+function assertUnmodified(target: SafeDirectory, source: string, expected: string) {
+    const receipt = marketReceipt.parse(JSON.parse(target.read(receiptFile, 1024).toString('utf8')));
+    if (receipt.source !== source || receipt.revision !== expected) throw new MarketError('marketConflict');
     const files: { relative: string; sha: string }[] = [];
     let total = 0;
-    async function walk(dir: string) {
-        const entries = await readdir(dir, { withFileTypes: true });
+    function walk(dir: SafeDirectory, prefix: string) {
+        const entries = dir.list();
         if (!entries.length) throw new MarketError('marketConflict');
         for (const entry of entries) {
-            const file = path.join(dir, entry.name);
-            const relative = path.relative(target, file).split(path.sep).join('/');
+            const relative = prefix + entry.name;
             if (relative === receiptFile) continue;
-            if (entry.isDirectory()) { await walk(file); continue; }
-            if (!entry.isFile() || files.length >= 2048) throw new MarketError('marketConflict');
-            const bytes = await readBoundedFile(file, packageLimit - total, true);
-            total += bytes.length;
-            if (total > packageLimit) throw new MarketError('marketConflict');
-            files.push({ relative, sha: blobHash(bytes) });
+            if (entry.type === 'directory') {
+                const child = dir.child(entry.name);
+                try { walk(child, relative + '/'); } finally { child.close(); }
+            } else {
+                if (entry.type !== 'file' || files.length >= 2048) throw new MarketError('marketConflict');
+                const bytes = dir.read(entry.name, packageLimit - total);
+                total += bytes.length;
+                files.push({ relative, sha: blobHash(bytes) });
+            }
         }
     }
-    await walk(target);
+    walk(target, '');
     if (revisionOf(files) !== expected) throw new MarketError('marketConflict');
 }
 
@@ -202,42 +206,44 @@ async function install(manifest: Preview, scope: 'global' | 'project', root?: st
     if (isOfflineMode()) throw new MarketError('marketNetwork');
     try {
         if (scope === 'project' && (!root || await realpath(root) !== root)) throw new MarketError('marketStorage');
-        const base = await writableSkillRoot({ scope, workspaceRoot: root, homedir: home });
-        const target = path.join(base, manifest.name);
-        const stage = await mkdtemp(path.join(base, '.install-'));
+        const pinned = SafeDirectory.pin(await realpath(scope === 'project' ? root! : home ?? os.homedir()));
+        const handles: SafeDirectory[] = [pinned];
         try {
+            const xratu = pinned.child('.xratu', true); handles.push(xratu);
+            const base = xratu.child('skills', true); handles.push(base);
+            const stageName = '.install-' + randomUUID();
+            const stage = base.child(stageName, true); handles.push(stage);
             for (const [relative, bytes] of contents) {
-                const file = path.join(stage, relative);
-                await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-                await writeFile(file, bytes, { flag: 'wx', mode: 0o600 });
-            }
-            await writeFile(path.join(stage, receiptFile), JSON.stringify({
-                source: manifest.source, revision: manifest.revision,
-            }), { flag: 'wx', mode: 0o600 });
-            const existing = await lstat(target).catch(error => {
-                if (error.code !== 'ENOENT') throw error;
-                return null;
-            });
-            if (replaceRevision) {
-                if (!existing?.isDirectory()) throw new MarketError('marketConflict');
-                await assertUnmodified(target, manifest.source, replaceRevision);
-                const backup = stage + '-previous';
-                await rename(target, backup);
+                const parts = relative.split('/');
+                let parent = stage;
+                const children: SafeDirectory[] = [];
                 try {
-                    await assertUnmodified(backup, manifest.source, replaceRevision);
-                    await rename(stage, target);
+                    for (const part of parts.slice(0, -1)) { parent = parent.child(part, true); children.push(parent); }
+                    parent.write(parts.at(-1)!, bytes, manifest.files.find(file => file.relative === relative)?.mode === '100755');
+                } finally { for (const child of children.reverse()) child.close(); }
+            }
+            stage.write(receiptFile, Buffer.from(JSON.stringify({ source: manifest.source, revision: manifest.revision })));
+            if (replaceRevision) {
+                const target = base.child(manifest.name);
+                try { assertUnmodified(target, manifest.source, replaceRevision); } finally { target.close(); }
+                const backupName = '.previous-' + randomUUID();
+                base.move(manifest.name, base, backupName);
+                try {
+                    const backup = base.child(backupName);
+                    try { assertUnmodified(backup, manifest.source, replaceRevision); } finally { backup.close(); }
+                    stage.close();
+                    base.move(stageName, base, manifest.name);
                 } catch (error) {
-                    await rename(backup, target);
+                    try { base.move(backupName, base, manifest.name); } catch { /* Preserve both trees when another writer owns the name. */ }
                     throw error;
                 }
-                await rm(backup, { recursive: true, force: true });
             } else {
-                if (existing) throw new MarketError('marketConflict');
-                await rename(stage, target);
+                if (base.list().some(entry => entry.name === manifest.name)) throw new MarketError('marketConflict');
+                stage.close();
+                base.move(stageName, base, manifest.name);
             }
-        } finally {
-            await rm(stage, { recursive: true, force: true });
-        }
+            // Retain previous trees and failed stages for recovery without recursive path cleanup.
+        } finally { for (const handle of handles.reverse()) handle.close(); }
     } catch (error) {
         if (error instanceof MarketError) throw error;
         throw new MarketError('marketStorage');

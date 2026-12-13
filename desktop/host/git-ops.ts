@@ -37,7 +37,7 @@ interface ExecResult {
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.next', 'dist', 'out', 'build', '.venv', 'venv', '__pycache__', 'target']);
 
 /** Run explicit user git commands with argv arrays and without inherited GIT_DIR/GIT_WORK_TREE leaks. */
-function runGit(cwd: string, args: string[], timeoutMs = 15_000, maxBuffer = 8 * 1024 * 1024): Promise<ExecResult> {
+function runGit(cwd: string, args: string[], timeoutMs = 15_000, maxBuffer = 8 * 1024 * 1024, signal?: AbortSignal): Promise<ExecResult> {
     const env: NodeJS.ProcessEnv = {
         ...buildProxyEnvForSubprocess('inherit', process.env, { subsystem: 'git' }),
         GIT_TERMINAL_PROMPT: '0',
@@ -56,7 +56,7 @@ function runGit(cwd: string, args: string[], timeoutMs = 15_000, maxBuffer = 8 *
         execFile(
             'git',
             args,
-            { cwd, env, timeout: timeoutMs, maxBuffer, encoding: 'utf8', windowsHide: true },
+            { cwd, env, signal, timeout: timeoutMs, maxBuffer, encoding: 'utf8', windowsHide: true },
             (error, stdout, stderr) => {
                 const rawCode = error ? (error as NodeJS.ErrnoException).code : 0;
                 const code = typeof rawCode === 'number' ? rawCode : error ? 1 : 0;
@@ -362,7 +362,7 @@ export async function listGitWorktrees(projectRoot: string): Promise<WorktreeInf
     return out;
 }
 
-async function runWorktreeSetupScript(cwd: string, command: string): Promise<string> {
+async function runWorktreeSetupScript(cwd: string, command: string, signal?: AbortSignal): Promise<{ output: string; ok: boolean }> {
     const spec = terminalSpawn(process.platform, command);
     return new Promise((resolve) => {
         const child = spawn(spec.file, spec.args, {
@@ -371,6 +371,9 @@ async function runWorktreeSetupScript(cwd: string, command: string): Promise<str
             windowsHide: true,
             windowsVerbatimArguments: spec.windowsVerbatimArguments,
         });
+        const abort = () => { void killTree(child.pid); };
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) abort();
         let output = '';
         const append = (chunk: Buffer) => {
             if (output.length < 16_000) output += chunk.toString('utf8');
@@ -379,15 +382,17 @@ async function runWorktreeSetupScript(cwd: string, command: string): Promise<str
         child.stderr?.on('data', append);
         const timer = setTimeout(() => {
             void killTree(child.pid);
-            resolve(`${output}\n[setup script timed out after 30s]`.trim());
+            resolve({ output: `${output}\n[setup script timed out after 30s]`.trim(), ok: false });
         }, 30_000);
         child.on('close', (code) => {
             clearTimeout(timer);
-            resolve(code === 0 ? output.trim() : `${output}\n[exit ${code ?? 1}]`.trim());
+            signal?.removeEventListener('abort', abort);
+            resolve({ output: code === 0 ? output.trim() : `${output}\n[exit ${code ?? 1}]`.trim(), ok: code === 0 && !signal?.aborted });
         });
         child.on('error', (err) => {
             clearTimeout(timer);
-            resolve(`Setup script failed: ${err.message}`);
+            signal?.removeEventListener('abort', abort);
+            resolve({ output: `Setup script failed: ${err.message}`, ok: false });
         });
     });
 }
@@ -401,9 +406,11 @@ export async function createGitWorktree(
         baseRef?: string;
         slugHint?: string;
         setupScripts?: ProjectScript[];
+        signal?: AbortSignal;
     },
-): Promise<{ ok: true; worktreePath: string; branch: string; setupOutput?: string } | { ok: false; error: string }> {
-    const probe = await runGit(projectRoot, ['rev-parse', '--is-inside-work-tree']);
+): Promise<{ ok: true; worktreePath: string; branch: string; setupOutput?: string; setupFailed?: boolean } | { ok: false; error: string }> {
+    options.signal?.throwIfAborted();
+    const probe = await runGit(projectRoot, ['rev-parse', '--is-inside-work-tree'], 15_000, undefined, options.signal);
     if (probe.code !== 0) return { ok: false, error: 'Project is not a Git repository.' };
 
     const slugBase = sanitizeWorktreeSlug(options.slugHint || 'thread');
@@ -429,23 +436,27 @@ export async function createGitWorktree(
             ? ['worktree', 'add', '-b', branch, targetPath, baseRef]
             : ['worktree', 'add', '-b', branch, targetPath];
 
-    const addRes = await runGit(projectRoot, args, 30_000);
+    const addRes = await runGit(projectRoot, args, 30_000, undefined, options.signal);
     if (addRes.code !== 0) {
         return { ok: false, error: (addRes.stderr || addRes.stdout).trim().slice(0, 500) || 'Failed to create worktree.' };
     }
 
     const canonicalWorktree = await realpath(targetPath).catch(() => targetPath);
     const setupOutputs: string[] = [];
+    let setupFailed = !!options.signal?.aborted;
     for (const script of options.setupScripts ?? []) {
         if (!script.runOnWorktreeCreate) continue;
-        const out = await runWorktreeSetupScript(canonicalWorktree, script.command);
-        if (out) setupOutputs.push(`$ ${script.command}\n${out}`);
+        if (options.signal?.aborted) { setupFailed = true; break; }
+        const result = await runWorktreeSetupScript(canonicalWorktree, script.command, options.signal);
+        if (result.output) setupOutputs.push(`$ ${script.command}\n${result.output}`);
+        if (!result.ok) { setupFailed = true; break; }
     }
 
     return {
         ok: true,
         worktreePath: canonicalWorktree,
         branch,
+        ...(setupFailed ? { setupFailed: true } : {}),
         ...(setupOutputs.length ? { setupOutput: setupOutputs.join('\n\n').slice(0, 32_000) } : {}),
     };
 }

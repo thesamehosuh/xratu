@@ -1,3 +1,4 @@
+import { normalizeBuiltinProxyConfig } from '../shared/network';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -622,9 +623,10 @@ async function handle(command: Command, external?: ExternalCallContext, signal?:
     return reply;
 }
 
-async function prepareProjectWorktree(project: ProjectedProject, command: { branch?: string; baseRef?: string } = {}) {
+async function prepareProjectWorktree(project: ProjectedProject, command: { branch?: string; baseRef?: string } = {}, signal?: AbortSignal) {
     const prefs = await store.getDesktopPrefs();
     return createGitWorktree(boot[0], project.path, {
+        signal,
         branch: command.branch,
         branchPrefix: prefs.worktreeBranchPrefix,
         baseRef: command.baseRef,
@@ -1022,7 +1024,8 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
     if (command.type === 'proxySetThreadRoute') {
         const proj = await store.getProject(command.projectId);
         if (!proj) return { status: 'error', code: 'invalidRequest' };
-        if (command.route !== 'direct' && getActiveNetworkConfig().proxyMode === 'builtin') {
+        const effectiveRoute = command.route === 'inherit' ? normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin).foreignThreadRoute : command.route;
+        if (effectiveRoute !== 'direct' && getActiveNetworkConfig().proxyMode === 'builtin') {
             const proxy = mihomoManager.getStatus();
             if (proxy.vaultState === 'locked' || proxy.vaultState === 'error') {
                 return { status: 'error', code: 'invalidRequest', detail: 'Saved proxy subscriptions cannot be unlocked in this server. Use the Desktop keyring-backed API service.' };
@@ -1421,10 +1424,11 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         const project = await store.getProject(command.projectId);
         if (!project) return { status: 'error', code: 'invalidRequest' };
         if (!await folderReady(project.path)) return { status: 'error', code: 'folderUnavailable' };
-        const created = await prepareProjectWorktree(project, command);
+        const created = await prepareProjectWorktree(project, command, signal);
         if (!created.ok) {
             return { status: 'error', code: 'invalidRequest', detail: created.error };
         }
+        if (created.setupFailed || signal?.aborted) return { status: 'error', code: 'invalidRequest', detail: `Worktree retained at ${created.worktreePath}. Setup did not complete. ${created.setupOutput ?? ''}`.slice(0, 2048) };
         await threads.bindThreadWorktree(project.id, command.sessionId, created.worktreePath, created.branch);
         return {
             status: 'worktreeReady',
@@ -2191,16 +2195,20 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         }
         const worktree = navigation.data.type === 'newThread' && navigation.data.select !== false
             && project.defaultWorkspace === 'worktree' && !external
-            ? await prepareProjectWorktree(project) : undefined;
+            ? await prepareProjectWorktree(project, {}, signal) : undefined;
         if (worktree && !worktree.ok) return { status: 'error', code: 'invalidRequest', detail: worktree.error };
+        if (worktree && (worktree.setupFailed || signal?.aborted)) return { status: 'error', code: 'invalidRequest', detail: `Worktree retained at ${worktree.worktreePath}. Setup did not complete. ${worktree.setupOutput ?? ''}`.slice(0, 2048) };
+        signal?.throwIfAborted();
         const result = await threads.navigate(project, navigation.data);
         if ('sessionId' in result) {
             if (navigation.data.type === 'newThread' && navigation.data.select === false) {
                 return threads.handle(project, { type: 'readThread', projectId: targetProjectId, sessionId: result.sessionId });
             }
             if (worktree) {
+                signal?.throwIfAborted();
                 await threads.bindThreadWorktree(project.id, result.sessionId, worktree.worktreePath, worktree.branch);
             }
+            signal?.throwIfAborted();
             return store.handle({ type: 'selectThread', projectId: targetProjectId, sessionId: result.sessionId });
         }
         if ('deletedSessionId' in result) {
@@ -2248,7 +2256,7 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
             }
         }
     }
-    return threads.handle(project, chat.data, key, apiStyle, authContext, external);
+    return threads.handle(project, chat.data, key, apiStyle, authContext, external, signal);
 }
 
 return {

@@ -1,4 +1,5 @@
 // JSON-lines transport between Hermes' synchronous client and Xratu's public SDK.
+import { managedCliInvocation } from '../../desktop/host/cli-install';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
@@ -52,6 +53,7 @@ function selection(options, model) {
   const opts = { engineId: options.engineId, mode: options.mode, thinkingLevel: options.thinkingLevel };
   if (options.connectionId) opts.connectionId = options.connectionId;
   if (model?.startsWith('connection/')) {
+    if (options.engineId !== 'xratu') throw new Error('Connection-qualified models require the Xratu native provider');
     const [, id, ...parts] = model.split('/');
     if (!id || !parts.length) throw new Error('Invalid Xratu connection model id');
     opts.connectionId = id;
@@ -104,7 +106,8 @@ async function connect(options, timeoutMs) {
     if (error.code !== 'server_not_running' || options.url || !options.autoStart) throw error;
     const args = ['serve','--background','--json'];
     if (options.dataDir) args.push('--data-dir',options.dataDir);
-    try { await promisify(execFile)(options.serverCommand || 'xratu',args,{timeout:25000,windowsHide:true}); }
+    const invocation = managedCliInvocation(options.serverCommand || 'xratu', args);
+    try { await promisify(execFile)(invocation.file,invocation.args,{env:invocation.env,timeout:25000,windowsHide:true}); }
     catch (startup) { throw new Error(`Could not start xratu serve: ${startup.stderr || startup.message}`); }
     return XratuClient.connect(settings);
   }
@@ -144,13 +147,15 @@ async function control(handle, request, thread) {
     if (run.pendingApproval?.approvalId !== command.id) throw new Error('Stale Xratu approval id');
     const decisions = Object.fromEntries(run.pendingApproval.approvals.map(a => [a.toolCallId, command.action === 'approve']));
     stopOnFailure = true;
-    await handle.approve(command.id, { decisions });
+    try { await handle.approve(command.id, { decisions }); }
+    catch (error) { if (error.details?.status === 'error') stopOnFailure = false; throw error; }
   } else if (command.action === 'answer') {
     if (run.pendingQuestion?.questionId !== command.id) throw new Error('Stale Xratu question id');
     const ids = new Set(run.pendingQuestion.questions.map(q => q.id));
     if (Object.keys(command.answers).some(id => !ids.has(id))) throw new Error('Unknown Xratu question id');
     stopOnFailure = true;
-    await handle.answerQuestion(command.id, command.answers);
+    try { await handle.answerQuestion(command.id, command.answers); }
+    catch (error) { if (error.details?.status === 'error') stopOnFailure = false; throw error; }
   } else if (command.action === 'cancel') await handle.stop();
   else throw new Error('Unsupported Xratu control command');
 }

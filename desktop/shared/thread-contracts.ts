@@ -363,7 +363,7 @@ export const pendingAttentionItem = z.strictObject({
 });
 export type PendingAttentionItem = z.infer<typeof pendingAttentionItem>;
 
-export const listThreads = z.strictObject({ type: z.literal('listThreads'), projectId: id, offset: z.int().min(0) });
+export const listThreads = z.strictObject({ snapshotId: id.optional(), type: z.literal('listThreads'), projectId: id, offset: z.int().min(0) });
 export const selectThread = z.strictObject({ type: z.literal('selectThread'), projectId: id, sessionId: id });
 export const markThreadRead = z.strictObject({ type: z.literal('markThreadRead'), projectId: id, sessionId: id });
 export const newThread = z.strictObject({ type: z.literal('newThread'), projectId: id, select: z.boolean().optional() });
@@ -388,6 +388,7 @@ export type ThreadNavigation = z.infer<typeof threadNavigation>;
 
 export const threadPage = z.strictObject({
     status: z.literal('threads'),
+    snapshotId: id.optional(),
     projectId: id.optional(),
     selected: id.nullable(),
     active: id.nullable(),
@@ -411,6 +412,7 @@ export const setComposerModel = z.strictObject({
     selection: composerModelSelection,
 });
 export const startTurn = z.strictObject({
+    proxyRoute: proxyRouteSpecSchema.optional(),
     endpoint: localEndpoint,
     model: modelName,
     connectionId: connectionId.optional(),

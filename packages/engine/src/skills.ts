@@ -566,7 +566,8 @@ export async function saveSkillContent(
     }
     const tempPath = path.join(realDir, `.${SKILL_FILE}-${crypto.randomUUID()}.tmp`);
     try {
-        await writeFile(tempPath, rawContent.slice(0, MAX_RAW_FILE_BYTES), { encoding: 'utf8', flag: 'wx' });
+        if (Buffer.byteLength(rawContent, 'utf8') > MAX_RAW_FILE_BYTES) throw new Error('Skill exceeds UTF-8 byte limit');
+        await writeFile(tempPath, rawContent, { encoding: 'utf8', flag: 'wx' });
         await rename(tempPath, filePath);
     } catch (err) {
         await rm(tempPath, { force: true }).catch(() => undefined);

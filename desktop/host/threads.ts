@@ -140,6 +140,8 @@ import {
     getActiveNetworkConfig,
     getMihomoManager,
     isBuiltInProxyActive,
+    resolveScopedThreadRoute,
+    isIranianDirectTarget,
 } from './network-policy';
 import type { PullRequestManager } from './pr-manager';
 import { EditConflict } from './project-edit';
@@ -602,7 +604,8 @@ async function readAgentsRules(workspace: string): Promise<string> {
 
 export class Threads {
     private readonly active = new Map<string, ActiveTurn>();
-    private readonly starting = new Map<string, { workspaceIdentity: string; mode: TurnMode }>();
+    private readonly threadPages = new Map<string, { projectId: string; selected: string | null; active: string | null; sessions: ThreadSummary[]; expires: number }>();
+    private readonly starting = new Map<string, ActiveTurn>();
     private readonly checkoutLeases = new Map<string, string>();
     private readonly sessionGrants = new Map<string, Set<string>>();
     private readonly sessionTaskLists = new Map<string, TaskListItem[]>();
@@ -1071,7 +1074,7 @@ export class Threads {
         if (!snap || snap.workspace !== project.path) {
             return { status: 'error', code: 'invalidRequest' };
         }
-        const meta = this.cachedThreadMeta(project.id, sessionId);
+        const meta = (await this.loadProjectThreadMeta(project.id))[sessionId];
         const engineCfg = this.getEngineConfig ? await this.getEngineConfig().catch(() => defaultEngineConfig) : defaultEngineConfig;
         const effectiveEngine = meta?.composerModel?.engineId
             ?? (snap.uiHistory.length > 0 ? snap.engineSession?.engineId : undefined)
@@ -1082,10 +1085,6 @@ export class Threads {
                 code: 'invalidRequest',
                 detail: 'Auto-switching proxy presets are disabled for Claude Code. Keep Direct (static IP) or one dedicated static node to avoid account bans.',
             };
-        }
-        if ((meta?.proxyRoute ?? 'inherit') === route) {
-            const live = this.active.get(sessionId);
-            return this.projection(project.id, live ? live.snapshot : snap, live);
         }
         await this.updateThreadMeta(project.id, sessionId, meta => {
             if (route === 'inherit') delete meta.proxyRoute;
@@ -1272,7 +1271,7 @@ export class Threads {
     }
 
     hasActiveProject(projectId: string): boolean {
-        return !!this.activeForProject(projectId);
+        return !!this.activeForProject(projectId) || [...this.starting.values()].some(turn => turn.projectId === projectId);
     }
 
     private activeForProject(projectId: string, sessionId?: string | null): ActiveTurn | undefined {
@@ -1616,6 +1615,13 @@ export class Threads {
             this.emit({ type: 'threadsChanged', projectId: command.projectId });
             return { sessionId: created.id };
         }
+        if (command.type === 'listThreads' && command.snapshotId) {
+            const page = this.threadPages.get(command.snapshotId);
+            if (!page || page.projectId !== project.id || page.expires < Date.now()) return { status: 'error', code: 'invalidRequest' };
+            const end = command.offset + threadPageSize;
+            return { status: 'threads', projectId: project.id, snapshotId: command.snapshotId, selected: page.selected,
+                active: page.active, sessions: page.sessions.slice(command.offset, end), nextOffset: page.sessions.length > end ? end : null };
+        }
         const sessions = await store.list(workspace);
         if (command.type === 'listThreads') {
             const end = command.offset + threadPageSize;
@@ -1700,8 +1706,13 @@ export class Threads {
                 if (aPin !== bPin) return bPin - aPin;
                 return b.createdAt - a.createdAt || a.id.localeCompare(b.id);
             });
+            const snapshotId = randomUUID();
+            for (const [key, page] of this.threadPages) if (page.expires < Date.now()) this.threadPages.delete(key);
+            while (this.threadPages.size >= 64) this.threadPages.delete(this.threadPages.keys().next().value!);
+            this.threadPages.set(snapshotId, { projectId: project.id, selected: selected ?? enriched[0]?.id ?? null,
+                active: projectActive?.snapshot.sessionId ?? null, sessions: enriched, expires: Date.now() + 300_000 });
             return {
-                status: 'threads',
+                status: 'threads', snapshotId,
                 projectId: command.projectId,
                 selected: selected ?? enriched[0]?.id ?? null,
                 active: projectActive?.snapshot.sessionId ?? null,
@@ -2539,6 +2550,7 @@ export class Threads {
         apiStyle?: ApiStyle,
         authContext?: ThreadAuthContext,
         external?: { readonly modeLimit: ApiModeLimit },
+        admissionSignal?: AbortSignal,
     ): Promise<Reply> {
         try {
             const { projectId } = command;
@@ -2573,7 +2585,7 @@ export class Threads {
             }
 
             if (command.type === 'stopTurn') {
-                const turn = this.active.get(command.sessionId);
+                const turn = this.active.get(command.sessionId) ?? this.starting.get(command.sessionId);
                 if (!turn || turn.projectId !== projectId || turn.id !== command.runId) {
                     return { status: 'error', code: 'invalidRequest' };
                 }
@@ -3171,6 +3183,7 @@ export class Threads {
                 sessionId: snapshot.sessionId,
             }, userText, textFile?.metadata, key, [], apiStyle, authContext, {
                 externalOrigin: Boolean(external),
+                admissionSignal,
             });
         } catch (err) {
             const raw = err instanceof Error ? err.message : String(err ?? '');
@@ -3191,7 +3204,7 @@ export class Threads {
         initialQueued: QueuedTurnItem[] = [],
         apiStyle?: ApiStyle,
         authContext?: ThreadAuthContext,
-        extra?: { codexNativeReview?: ActiveTurn['codexNativeReview']; externalOrigin?: boolean },
+        extra?: { codexNativeReview?: ActiveTurn['codexNativeReview']; externalOrigin?: boolean; admissionSignal?: AbortSignal },
     ): Promise<Reply> {
         const createdAt = Date.now();
         // Clear any stale Tab prompt suggestion and pending limit auto-resume as soon as a new turn launches.
@@ -3220,11 +3233,6 @@ export class Threads {
             return { status: 'error', code: 'offlineBlocked', detailKey: 'errOffline' };
         }
         await this.persistQueuedItems(project.id, snapshot.sessionId, initialQueued);
-        await this.updateThreadMeta(project.id, snapshot.sessionId, meta => {
-            if (extra?.externalOrigin) meta.externalOrigin = true;
-            else delete meta.externalOrigin;
-            return meta;
-        });
 
         // Detect cross-engine switch mid-thread and synthesize portable T3-style handoff context.
         const priorMessages: HandoffMessageLike[] = [];
@@ -3371,19 +3379,45 @@ export class Threads {
             || (run.mode !== 'plan' && this.hasCheckoutWriter(run.workspaceIdentity))) {
             return { status: 'error', code: 'turnBusy' };
         }
+        if (extra?.admissionSignal?.aborted) return { status: 'error', code: 'invalidRequest' };
+        if (activeEngine === 'claude' && command.proxyRoute && isClaudeAutoSwitchRoute(command.proxyRoute)) return { status: 'error', code: 'invalidRequest' };
         this.starting.set(accepted.sessionId, run);
+        const cancelAdmission = () => run.abort.abort();
+        extra?.admissionSignal?.addEventListener('abort', cancelAdmission, { once: true });
         try {
             const savedMeta = await store.save(accepted.sessionId, accepted);
             if (!savedMeta) return { status: 'error', code: 'storageUnavailable' };
             accepted.title = savedMeta.meta.title;
+            if (run.abort.signal.aborted) {
+                delete accepted.pendingTurn;
+                accepted.uiHistory.push({ id: command.runId, role: 'assistant', content: '', createdAt, status: 'stopped' });
+                await store.save(accepted.sessionId, accepted);
+                return this.projection(project.id, accepted);
+            }
+            await this.updateThreadMeta(project.id, accepted.sessionId, meta => {
+                if (extra?.externalOrigin) meta.externalOrigin = true;
+                else delete meta.externalOrigin;
+                if (command.proxyRoute !== undefined) {
+                    if (command.proxyRoute === 'inherit') delete meta.proxyRoute;
+                    else meta.proxyRoute = command.proxyRoute;
+                }
+                return meta;
+            });
             if (this.cachedThreadMeta(project.id, accepted.sessionId)?.settledAt) {
                 await this.updateThreadMeta(project.id, accepted.sessionId, meta => {
                     delete meta.settledAt;
                     return meta;
                 }).catch(() => undefined);
             }
+            if (run.abort.signal.aborted) {
+                delete accepted.pendingTurn;
+                accepted.uiHistory.push({ id: command.runId, role: 'assistant', content: '', createdAt, status: 'stopped' });
+                await store.save(accepted.sessionId, accepted);
+                return this.projection(project.id, accepted);
+            }
             this.active.set(accepted.sessionId, run);
         } finally {
+            extra?.admissionSignal?.removeEventListener('abort', cancelAdmission);
             this.starting.delete(accepted.sessionId);
         }
         this.emitThreadState(project.id, accepted, run);
@@ -5266,10 +5300,10 @@ export class Threads {
                         : undefined;
                     const st = await mihomo.testNodes({ nodeIds, target, model, useOpenCodeCli, signal });
                     const summary = st.nodes
-                        .filter((n) => n.enabled && (!nodeIds?.length || nodeIds.includes(n.id)))
+                        .filter((n) => st.probes?.some(probe => probe.id === n.id))
                         .sort((a, b) => (a.latencyMs ?? 99_999) - (b.latencyMs ?? 99_999))
                         .map((n) => ({ id: n.id, name: n.name, region: n.region, latencyMs: n.latencyMs, opencodeStatus: n.opencodeModels?.[key]?.status ?? 'unknown' }));
-                    return finishWithPostHook({ output: JSON.stringify({ target, tested: summary.length, results: summary }, null, 2) });
+                    return finishWithPostHook({ output: JSON.stringify({ target, tested: st.probes?.length ?? 0, results: summary, probes: st.probes ?? [] }, null, 2) });
                 }
 
                 if (call.name === 'proxy_set_thread_route') {
@@ -5871,6 +5905,12 @@ export class Threads {
                     const threadRoute = isOpenCodeFreeCliTurn && savedRoute === 'inherit' ? builtinPre.opencodeFreeThreadRoute : savedRoute;
                     const mihomoPre = isOpenCodeFreeCliTurn && isBuiltInProxyActive() ? getMihomoManager() : undefined;
                     signal.throwIfAborted();
+                    const configuredRoute = threadRoute === 'inherit' ? builtinPre.foreignThreadRoute : threadRoute;
+                    const manager = getMihomoManager();
+                    if (getActiveNetworkConfig().proxyMode === 'builtin' && configuredRoute !== 'direct'
+                        && !(cliId === 'claude' && threadRoute === 'inherit')) {
+                        if (!manager || !await manager.ensureCoreRunning()) throw new Error('The selected built-in proxy route could not start');
+                    }
                     const cliEnv: NodeJS.ProcessEnv = {
                         ...buildProxyEnvForSubprocess(threadRoute, process.env, {
                             subsystem: 'threads',
@@ -6750,6 +6790,10 @@ export class Threads {
                             return route;
                         },
                         isOpenCodeFree: isOpenCodeFreeNativeTurn,
+                        onRouteResolved: decision => {
+                            if (decision.effectiveRoute === 'direct') attemptedRoute = { nodeId: 'DIRECT', nodeName: 'Direct', effectiveRoute: 'direct' };
+                            else if (!decision.usingBuiltIn) attemptedRoute = undefined;
+                        },
                     });
                     const effectiveWindow = runtimeMeta.contextWindow;
                     const contentCap = contentCapForWindow(effectiveWindow);
@@ -6848,7 +6892,7 @@ export class Threads {
                                 }
 
                                 const scopedRoute = threadRoute === 'inherit'
-                                    ? (isOpenCodeFreeNativeTurn ? builtinCfg.opencodeFreeThreadRoute : builtinCfg.foreignThreadRoute)
+                                    ? resolveScopedThreadRoute(target.endpoint, builtinCfg, { isOpenCode: isOpenCodeFreeNativeTurn })
                                     : threadRoute;
                                 if (scopedRoute === 'direct' || scopedRoute.startsWith('node:')) return false;
 
@@ -6871,7 +6915,7 @@ export class Threads {
                                         });
                                         if (outcome.found && outcome.nodeId) {
                                             if (threadRoute === 'inherit') {
-                                                await mihomo.setProviderScopeRoute('foreign', `node:${outcome.nodeId}`);
+                                                await mihomo.setProviderScopeRoute(isIranianDirectTarget(target.endpoint) ? 'iranian' : 'foreign', `node:${outcome.nodeId}`);
                                             } else {
                                                 await this.setThreadProxyRoute(project, snapshot.sessionId, `node:${outcome.nodeId}`);
                                             }

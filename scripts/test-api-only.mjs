@@ -13,6 +13,9 @@ import { XratuClient } from '../packages/sdk/out/index.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const require = createRequire(import.meta.url);
+const { killTree } = require('../packages/engine/out/tooling/processTree.js');
+const { captureIdentity, processIdentityStatus } = require('../packages/engine/out/tooling/processIdentity.js');
+let childIdentity;
 const dataDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-api-only-'));
 const env = { ...process.env };
 const packaged = process.env.XRATU_PACKAGED_EXECUTABLE;
@@ -52,6 +55,7 @@ async function start(command, args) {
         child = spawn(command, args, {
             env, stdio: ['ignore', 'ignore', 'pipe'],
         });
+        childIdentity = captureIdentity(child.pid);
         child.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-2000); });
         child.once('error', reject);
         child.once('exit', code => reject(new Error(`API-only exited ${code}: ${diagnostic}`)));
@@ -129,6 +133,10 @@ try {
 } finally {
     clearTimeout(timeout);
     watcher?.close();
-    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    if (child && child.exitCode === null && child.signalCode === null && childIdentity && processIdentityStatus(childIdentity) === 'same') {
+        const exited = once(child, 'exit').catch(() => undefined);
+        await killTree(child.pid);
+        await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 7000))]);
+    }
     await rm(dataDir, { recursive: true, force: true, maxRetries: 5 });
 }

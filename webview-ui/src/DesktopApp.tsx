@@ -1628,7 +1628,7 @@ function App() {
                 </span>
             </div>
     );
-    const isOnboarding = !selected && !snapshot?.projects.length && !snapshot?.otherProjects?.length;
+    const isOnboarding = !!snapshot && !snapshot.onboardingCompleted && !selected && !snapshot?.projects.length && !snapshot?.otherProjects?.length;
     const effectiveSidebarOpen = sidebarOpen && !isOnboarding;
     const showSidebarDock = wide && effectiveSidebarOpen;
     const showSurfaceSide = wide && surfaceOpen && !!selected && !missingSelected;
@@ -1722,6 +1722,18 @@ function App() {
             >
                 <div className="desktop-boot-splash-mark" aria-hidden="true">
                     <XratuLogo size={96} strokeWidth={56} />
+                </div>
+            </div>
+        );
+    }
+
+    if (!snapshot && error) {
+        return (
+            <div className="desktop-welcome-empty" dir={language === 'fa' ? 'rtl' : 'ltr'}>
+                <div className="xratu-recovery-card" role="alert">
+                    <p>{labels[error]}</p>
+                    <button type="button" className="settings-primary-action" disabled={working}
+                        onClick={() => void run('read', () => window.workspace.read())}>{labels.tryAgain}</button>
                 </div>
             </div>
         );

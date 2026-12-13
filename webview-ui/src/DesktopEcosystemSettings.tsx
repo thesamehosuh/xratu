@@ -264,6 +264,7 @@ export function DesktopEcosystemSettings({
                     value={activeProject?.id ?? ''}
                     options={[{ value: '', label: labels.mcpScopeGlobal }, ...selectableProjects.map((p) => ({ value: p.id, label: p.name }))]}
                     onChange={(value) => {
+                        if (value === selectedProjectId) return;
                         setSkills([]);
                         skillsRevision.current++;
                         setMarketSkill(undefined);

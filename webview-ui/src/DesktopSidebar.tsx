@@ -265,10 +265,10 @@ export function DesktopSidebar({
                         const sessions = [...reply.sessions];
                         let offset = reply.nextOffset;
                         while (offset != null && seq === loadSeqRef.current) {
-                            const page = await window.workspace.listThreads(proj.id, offset).catch(() => undefined);
-                            if (page?.status !== 'threads') break;
+                            const page = await window.workspace.listThreads(proj.id, offset, reply.snapshotId).catch(() => undefined);
+                            if (page?.status !== 'threads') return [proj.id, null] as const;
                             sessions.push(...page.sessions);
-                            if (page.nextOffset !== null && page.nextOffset <= offset) break;
+                            if (page.nextOffset !== null && page.nextOffset <= offset) return [proj.id, null] as const;
                             offset = page.nextOffset;
                         }
                         return [proj.id, { sessions, active: reply.active, selected: reply.selected }] as const;

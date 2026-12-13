@@ -734,6 +734,7 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
         ? normalizeOpenCodeModelSlug(opts.model)
         : undefined;
 
+    if (opts.signal?.aborted) return { found: false, tested: 0, total: 0, reason: 'aborted' };
     let candidates = opts.reputation.selectUniqueCandidates(opts.nodes, {
         mode: opts.mode,
         model: probeModel,
@@ -782,7 +783,7 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
             const delays = await Promise.all(batch.map(async (node) => {
                 if (huntAbort.signal.aborted) return { node, ms: null as number | null };
                 const ms = await opts.precheckDelay!(node, huntAbort.signal).catch(() => null);
-                opts.reputation.recordLatency(node.id, node.server, ms);
+                if (!huntAbort.signal.aborted) opts.reputation.recordLatency(node.id, node.server, ms);
                 return { node, ms };
             }));
             const live = delays
@@ -836,7 +837,7 @@ export async function runSmartNodeHunt(opts: SmartHuntOptions): Promise<HuntOutc
                             probeModel,
                         );
                     } else if (opts.mode === 'opencode' && probeModel) {
-                        opts.reputation.clearOpenCodeResult(node.id, probeModel);
+                        // An unrecognized response cannot clear known quota evidence.
                     } else if (opts.mode === 'geo' && opts.targetHost && res.kind === 'geo_blocked') {
                         opts.reputation.markGeoBlocked(node.id, node.server, opts.targetHost, opts.nodes);
                     } else if (res.kind === 'dead') {

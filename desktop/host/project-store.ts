@@ -602,10 +602,12 @@ export class ProjectStore {
                 saved.desktopPrefs = { ...saved.desktopPrefs, modelContextOverrides: nextOverrides };
             }
         }
+        if (saved.projects.length) saved.onboardingCompleted = true;
         return saved;
     }
 
     private async write(state: Preferences): Promise<void> {
+        if (state.projects.length) state.onboardingCompleted = true;
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         const temporary = path.join(this.directory, `projects-${randomUUID()}.tmp`);
         try {
@@ -636,6 +638,7 @@ export class ProjectStore {
             status: 'ok',
             snapshot: {
                 locale: state.locale,
+                onboardingCompleted: state.onboardingCompleted ?? state.projects.length > 0,
                 ...(state.appearance && { appearance: state.appearance }),
                 ...(state.uiZoomPercent !== undefined && { uiZoomPercent: state.uiZoomPercent }),
                 ...(conns && { connections: conns }),
@@ -879,7 +882,7 @@ export class ProjectStore {
                 if (fields.defaultCli) delete updated.modelOverride;
                 const projects = state.projects.map(entry => entry.id === target.id ? updated : entry);
                 // Keep selection independent of pin order. Archived folders stay recoverable by ID.
-                if (fields.archived !== undefined) {
+                if (fields.archived !== undefined && !!target.archived !== fields.archived) {
                     const rest = projects.filter(entry => entry.id !== target.id);
                     rest.splice(fields.archived ? rest.length : Math.min(1, rest.length), 0, updated);
                     state = preferences.parse({ ...state, projects: rest });

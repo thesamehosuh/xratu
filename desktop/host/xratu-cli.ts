@@ -303,6 +303,7 @@ async function main(): Promise<void> {
     const { positionals, flags } = parseArgs(argv.slice(1));
     if (subcommand === 'integrations') {
         if (positionals[0] !== 'hermes' || positionals[1] !== 'install') throw new Error('Usage: xratu integrations hermes install [--home <Hermes home>] [--adopt]');
+        if ('home' in flags && !flagString(flags, 'home')) throw new Error('--home requires a directory');
         const home = path.resolve(flagString(flags, 'home') || process.env.HERMES_HOME || path.join(os.homedir(), '.hermes'));
         const source = path.join(__dirname, 'integrations', 'hermes');
         const root = process.env.XRATU_CLI_INSTALL_ROOT || cliInstallPaths().root;

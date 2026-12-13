@@ -22,6 +22,16 @@ export function cliInstallPaths(home = os.homedir(), platform = process.platform
     return { root, bin: platform === 'win32' ? path.join(root, 'bin', 'xratu.cmd') : path.join(home, '.local', 'bin', 'xratu') };
 }
 
+/** Unwrap the installed Windows launcher without passing user arguments through cmd.exe. */
+export function managedCliInvocation(binary: string, args: string[], platform = process.platform) {
+    if (platform !== 'win32' || !/\.cmd$/i.test(binary)) return { file: binary, args, env: process.env };
+    const text = fs.readFileSync(binary, 'utf8');
+    const match = /^"([^"\r\n]+)" "([^"\r\n]+launcher\.cjs)" %\*\s*$/m.exec(text);
+    if (!text.includes('rem Xratu managed CLI v1') || !match) throw new Error('Use an installed Xratu CLI wrapper or set server_command to an executable');
+    return { file: match[1].replace(/%%/g, '%'), args: [match[2].replace(/%%/g, '%'), ...args],
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } };
+}
+
 function atomicWrite(file: string, data: string, mode = 0o600): void {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp-${randomUUID()}`;
@@ -52,21 +62,35 @@ function verifiedManifest(source: string): Manifest {
     return manifest;
 }
 
+function entryExists(file: string): boolean {
+    try { fs.lstatSync(file); return true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+}
+function rejectLinkAncestors(root: string, name: string): void {
+    let file = path.join(root, name);
+    for (;;) {
+        if (entryExists(file) && fs.lstatSync(file).isSymbolicLink()) throw new Error(`Preserving symlink in plugin: ${file}`);
+        if (file === root) break;
+        file = path.dirname(file);
+    }
+}
+
 /** Replace only files owned by the previous bundle; preserve local additions and edits. */
 function refreshPlugin(source: string, target: string, adopt = false, checkOnly = false): void {
     const manifest = verifiedManifest(source);
     let previous: Manifest | undefined;
-    if (fs.existsSync(target)) {
+    if (entryExists(target)) {
         if (fs.lstatSync(target).isSymbolicLink()) throw new Error(`Preserving symlinked plugin: ${target}`);
         if (fs.existsSync(path.join(target, marker))) {
             previous = readJson<Manifest>(path.join(target, marker));
             if (!validManifest(previous)) throw new Error(`Invalid ownership manifest: ${target}`);
             for (const [name, digest] of Object.entries(previous.files)) {
+                rejectLinkAncestors(target, name);
                 const file = path.join(target, name);
                 if (!fs.existsSync(file) || hash(fs.readFileSync(file)) !== digest) throw new Error(`Preserving locally edited plugin: ${target} (${name})`);
             }
             for (const name of Object.keys(manifest.files)) {
-                if (!adopt && !(name in previous.files) && fs.existsSync(path.join(target, name))) throw new Error(`Preserving local plugin file: ${target} (${name})`);
+                if (!adopt && !(name in previous.files) && entryExists(path.join(target, name))) throw new Error(`Preserving local plugin file: ${target} (${name})`);
             }
         } else if (!adopt) throw new Error(`Existing plugin needs explicit --adopt: ${target}`);
     }
@@ -78,17 +102,17 @@ function refreshPlugin(source: string, target: string, adopt = false, checkOnly 
         if (fs.existsSync(target)) fs.cpSync(target, stage, { recursive: true, dereference: false });
         else fs.mkdirSync(stage);
         for (const name of Object.keys(previous?.files ?? {})) {
-            if (!(name in manifest.files)) fs.rmSync(path.join(stage, name), { force: true });
+            if (!(name in manifest.files)) { rejectLinkAncestors(stage, name); fs.rmSync(path.join(stage, name), { force: true }); }
         }
         for (const name of [...Object.keys(manifest.files), marker]) {
             const dest = path.join(stage, name);
             // cp above can preserve local symlinks. Never follow one while updating.
             let parent = path.dirname(dest);
             while (parent !== stage) {
-                if (fs.existsSync(parent) && fs.lstatSync(parent).isSymbolicLink()) throw new Error(`Preserving symlink in plugin: ${target}`);
+                if (entryExists(parent) && fs.lstatSync(parent).isSymbolicLink()) throw new Error(`Preserving symlink in plugin: ${target}`);
                 parent = path.dirname(parent);
             }
-            if (fs.existsSync(dest) && fs.lstatSync(dest).isSymbolicLink()) throw new Error(`Preserving symlink in plugin: ${target}`);
+            if (entryExists(dest) && fs.lstatSync(dest).isSymbolicLink()) throw new Error(`Preserving symlink in plugin: ${target}`);
             fs.mkdirSync(path.dirname(dest), { recursive: true });
             fs.copyFileSync(path.join(source, name), dest);
         }
@@ -133,6 +157,7 @@ export function refreshCliInstallation(options: CliInstallOptions): { generation
     verifiedManifest(path.join(source, 'integrations', 'hermes', 'controls'));
     const owned: Record<string, string> = {
         'xratu-cli.cjs': hash(fs.readFileSync(path.join(source, 'xratu-cli.cjs'))),
+        ...(fs.existsSync(path.join(source, 'safe_directory.node')) ? { 'safe_directory.node': hash(fs.readFileSync(path.join(source, 'safe_directory.node'))) } : {}),
         ...filesIn(source, 'bundled-skills'), ...filesIn(source, 'integrations/hermes'),
     };
     const descriptor = JSON.stringify(runtime);
@@ -169,7 +194,7 @@ export function refreshCliInstallation(options: CliInstallOptions): { generation
     const oldWrapper = '#!/usr/bin/env bash\nexec node "$HOME/.local/share/xratu-cli/xratu-cli.cjs" "$@"\n';
     const existing = fs.existsSync(bin) ? fs.readFileSync(bin, 'utf8') : '';
     const wrapper = platform === 'win32'
-            ? `@echo off\r\nrem Xratu managed CLI v1\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${runtime.command.replace(/%/g, '%%')}" "${path.join(root, 'launcher.cjs').replace(/%/g, '%%')}" %*\r\n`
+            ? `@echo off\r\nrem Xratu managed CLI v1\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${runtime.command.replace(/%/g, '%%')}" "${path.join(root, 'launcher.cjs').replace(/%/g, '%%')}" %*\r\n`
             : `#!/usr/bin/env sh\n# Xratu managed CLI v1\nexec node ${shQuote(path.join(root, 'launcher.cjs'))} "$@"\n`;
     const ownershipFile = path.join(root, 'wrapper.json');
     const ownership = fs.existsSync(ownershipFile) ? readJson<{ bin: string; hash: string }>(ownershipFile) : undefined;

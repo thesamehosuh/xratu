@@ -28,10 +28,11 @@ class Call:
         try:
             return await asyncio.shield(worker)
         except asyncio.CancelledError:
-            self.cancel()
+            # Cancellation itself may wait for a pipe or request lock.
+            dispatch = asyncio.create_task(asyncio.to_thread(self.cancel))
             # The request thread owns its descriptors and reaps its own helper.
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(asyncio.shield(worker), 8)
+                await asyncio.wait_for(asyncio.gather(asyncio.shield(dispatch), asyncio.shield(worker)), 8)
             raise
 
 
@@ -67,7 +68,7 @@ class Stream:
         return value
 
     async def aclose(self):
-        self.call.cancel()
+        await asyncio.wait_for(asyncio.shield(asyncio.create_task(asyncio.to_thread(self.call.cancel))), 8)
         def close():
             with self.lock:
                 self.closed = True
@@ -95,7 +96,7 @@ class AsyncXratuClient:
         return Stream(result, call) if kwargs.get('stream') else result
 
     def cancel(self):
-        self.sync_client.cancel()
+        return asyncio.create_task(asyncio.to_thread(self.sync_client.cancel))
 
     async def close(self):
-        self.sync_client.close()
+        await asyncio.wait_for(asyncio.shield(asyncio.create_task(asyncio.to_thread(self.sync_client.close))), 8)

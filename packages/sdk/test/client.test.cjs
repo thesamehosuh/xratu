@@ -114,9 +114,9 @@ test('run uses the caller runId, explicit project/session, and supplied mode', a
   } });
   const result = await client.threads.run({ prompt: 'Hello', projectId: 'project', sessionId: 'session', runId: 'caller-run', mode: 'plan' });
   assert.equal(result.runId, 'caller-run');
-  assert.equal(commands.find(c => c.type === 'proxySetThreadRoute').route, 'direct');
+  assert.equal(commands.some(c => c.type === 'proxySetThreadRoute'), false);
   assert.deepEqual(commands.find(c => c.type === 'startTurn'), {
-    type: 'startTurn', projectId: 'project', sessionId: 'session', runId: 'caller-run',
+    type: 'startTurn', proxyRoute: 'direct', projectId: 'project', sessionId: 'session', runId: 'caller-run',
     endpoint: 'http://127.0.0.1:9999', model: 'model', connectionId: 'conn', engineId: 'xratu', mode: 'plan', prompt: 'Hello',
   });
 });
@@ -127,6 +127,7 @@ test('SDK proxy defaults off, supports client and conversation toggles, and pres
     const c=JSON.parse(init.body);
     if(c.type==='read')return Response.json({status:'ok',snapshot:{projects:[{id:'project'}],engineConfig:{activeEngine:'codex'}}});
     if(c.type==='proxySetThreadRoute'){routes.push(c.route);return Response.json({status:'thread',thread:{...thread(null),proxyRoute:c.route}});}
+    if(c.type==='startTurn')routes.push(c.proxyRoute);
     if(c.type==='readThread'||c.type==='startTurn')return Response.json({status:'thread',thread:thread(null)});
     throw new Error(c.type);
   }});

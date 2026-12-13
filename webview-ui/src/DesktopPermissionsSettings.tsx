@@ -206,15 +206,15 @@ export function ProjectScripts({ project, language, onSnapshotChange }: {
             }}>
                 <div className="desktop-field-grid">
                     <label className="desktop-field">{l.scriptName}
-                        <input autoFocus dir="auto" maxLength={64} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} />
+                        <input disabled={busy} autoFocus dir="auto" maxLength={64} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} />
                     </label>
                     <label className="desktop-field">{l.scriptCommand}
-                        <input dir="ltr" maxLength={2048} value={draft.command} onChange={event => setDraft({ ...draft, command: event.target.value })} />
+                        <input disabled={busy} dir="ltr" maxLength={2048} value={draft.command} onChange={event => setDraft({ ...draft, command: event.target.value })} />
                     </label>
                 </div>
                 <div className="xratu-perm-script-foot">
                     <div className="desktop-ws-check-row">
-                        <SettingsSwitch checked={!!draft.runOnWorktreeCreate} label={l.scriptRunOnWorktree}
+                        <SettingsSwitch disabled={busy} checked={!!draft.runOnWorktreeCreate} label={l.scriptRunOnWorktree}
                             onChange={value => setDraft({ ...draft, runOnWorktreeCreate: value })} />
                         {l.scriptRunOnWorktree}
                     </div>

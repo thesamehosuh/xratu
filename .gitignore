@@ -3,3 +3,5 @@ out/
 desktop/resources/bin/
 integrations/hermes/dist/
 integrations/hermes/**/__pycache__/
+
+desktop/native/build/

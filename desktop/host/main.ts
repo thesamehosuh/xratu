@@ -1474,7 +1474,10 @@ if (!app.requestSingleInstanceLock()) {
             path.join(__dirname, 'service.cjs'),
             app.getPath('userData'),
             defaultLocale,
-            () => window?.webContents.send(channels.serviceLost),
+            () => {
+                if (apiOnly) { app.exit(1); return; }
+                window?.webContents.send(channels.serviceLost);
+            },
             (event) => {
                 handleObservedServiceEvent(event);
                 if (window && !window.isDestroyed()) {

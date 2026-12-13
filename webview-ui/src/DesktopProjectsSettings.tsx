@@ -1,8 +1,8 @@
 import { Archive, ChevronRight, Copy, FolderOpen, FolderPlus, GitBranch, ImagePlus, Pencil, Pin, Search, SlidersHorizontal, Trash2 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BridgeReply, Locale, ProjectedProject, ProjectPatch, Snapshot } from '../../desktop/shared/contracts';
 import { CLI_ENGINES } from '../../packages/engine/src/engines/cliEngines';
-import { useSharedCatalogCache } from './modelCatalogClient';
+import { useSharedCatalogCache, setSharedCatalog } from './modelCatalogClient';
 import { strings } from '../../desktop/shared/strings';
 import { Dropdown } from './components/Dropdown';
 import { SettingsEmptyState, SettingsRow, SettingsSwitch } from './components/SettingsControls';
@@ -98,6 +98,17 @@ function ProjectDetail({ language, project: p, snapshot, onPick, onSnapshotChang
     const catalogs = useSharedCatalogCache();
     const available = cli?.models ?? catalogs[connection] ?? [];
     const connections = snapshot.connections ?? [];
+    useEffect(() => {
+        if (!connection || cli || catalogs[connection]) return;
+        let active = true;
+        const selected = connections.find(c => c.id === connection);
+        if (!selected) return;
+        void window.workspace.inspectConnectionModels({ connectionId: connection, useSavedKey: !!selected.auth })
+            .then(reply => {
+                if (active && reply.status === 'models') setSharedCatalog(connection, reply.catalog ?? reply.models.map(id => ({ id })));
+            }).catch(() => undefined);
+        return () => { active = false; };
+    }, [connection, cli, catalogs]);
     const choices = [...new Set([...(cli ? ['default'] : []), ...available.map(m => m.id), ...(model && !customModel ? [model] : [])])];
     const modelChanged = connection !== (p.defaultCli?.engineId ?? p.modelOverride?.connectionId)
         || model.trim() !== (p.defaultCli?.model ?? p.modelOverride?.model);

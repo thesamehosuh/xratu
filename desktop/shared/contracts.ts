@@ -168,6 +168,7 @@ const uiZoomPercent = z.int().min(50).max(200);
 export const preferences = z.strictObject({
     version: z.literal(1),
     locale,
+    onboardingCompleted: z.boolean().optional(),
     appearance: appearancePrefs.optional(),
     uiZoomPercent: uiZoomPercent.optional(),
     connections: z.array(storedConnection).max(maxConnections).optional(),
@@ -189,6 +190,7 @@ export type Preferences = z.infer<typeof preferences>;
 
 export const snapshot = z.strictObject({
     locale,
+    onboardingCompleted: z.boolean().optional(),
     appearance: appearancePrefs.optional(),
     uiZoomPercent: uiZoomPercent.optional(),
     connections: z.array(savedConnection).max(maxConnections).optional(),
@@ -591,7 +593,7 @@ export interface WorkspaceBridge {
     proxyCommitExternalImport(input: ProxyCommitExternalImportInput): Promise<BridgeReply>;
     readThread(projectId: string, sessionId?: string): Promise<BridgeReply>;
     setComposerModel(projectId: string, sessionId: string | null, selection: ComposerModelSelection): Promise<BridgeReply>;
-    listThreads(projectId: string, offset: number): Promise<BridgeReply>;
+    listThreads(projectId: string, offset: number, snapshotId?: string): Promise<BridgeReply>;
     selectThread(projectId: string, sessionId: string): Promise<BridgeReply>;
     newThread(projectId: string): Promise<BridgeReply>;
     renameThread(projectId: string, sessionId: string, title: string): Promise<BridgeReply>;

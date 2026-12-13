@@ -451,6 +451,23 @@ export function DesktopWelcome({
             ? labels.welcomeFreeExtracting
             : labels.welcomeFreeDownloading;
 
+    if (snapshot?.onboardingCompleted) {
+        return (
+            <section className="desktop-welcome-empty">
+                <div className="xratu-recovery-card">
+                    <div className="xratu-recovery-actions">
+                        <button type="button" className="settings-primary-action" disabled={working} onClick={onOpenFolder}>
+                            <FolderOpen size={16} aria-hidden="true" />{labels.chooseAnotherFolder}
+                        </button>
+                        <button type="button" className="settings-ghost-action" disabled={working} onClick={onOpenScratch}>
+                            {labels.startWithoutProject}
+                        </button>
+                    </div>
+                </div>
+            </section>
+        );
+    }
+
     return (
         <section className="desktop-welcome-empty xratu-onboarding" aria-label={labels.welcomeTitle}>
             <div className="desktop-welcome-aurora" aria-hidden="true" />

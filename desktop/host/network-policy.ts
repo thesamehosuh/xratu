@@ -213,6 +213,7 @@ export function resolveActiveProxyUrlSync(): string | null {
 }
 
 export interface RouteResolutionOptions {
+    onResolved?: (decision: ResolvedRouteDecision) => void;
     subsystem?: ProxySubsystem;
     providerScope?: ProxyProviderScope;
     isOpenCode?: boolean;
@@ -228,7 +229,7 @@ export interface ResolvedRouteDecision {
     enforcesRemoteSsrfGuard?: boolean;
 }
 
-function resolveScopedThreadRoute(
+export function resolveScopedThreadRoute(
     targetUrl: string,
     builtin: ResolvedBuiltinProxyConfig,
     opts?: { providerScope?: ProxyProviderScope; isOpenCode?: boolean },
@@ -365,6 +366,7 @@ export function getProxyDispatcherForUrl(
     opts?: RouteResolutionOptions,
 ): ProxyAgent | undefined {
     const decision = resolveProxyUrlForRoute(targetUrl, route, opts);
+    opts?.onResolved?.(decision);
     if (!decision.proxyUrl || !isHttpProxy(decision.proxyUrl)) return undefined;
     return getOrCreateProxyAgent(decision.proxyUrl);
 }
@@ -386,6 +388,7 @@ export async function getProxyDispatcherForUrlAsync(
 ): Promise<ProxyAgent | undefined> {
     if (currentConfig.offline) return undefined;
     if (route === 'direct' && !(currentConfig.proxyMode === 'builtin' && mihomoManager?.isBypassingVpnTunnel())) {
+        opts?.onResolved?.({ proxyUrl: null, effectiveRoute: 'direct', usingBuiltIn: false });
         return undefined;
     }
     if (currentConfig.proxyMode === 'builtin' && mihomoManager && !mihomoManager.isRunning()) {
@@ -468,6 +471,9 @@ export function buildProxyEnvForSubprocess(
         return proxyEnvForUrl(baseEnv, null);
     }
 
+    if (currentConfig.proxyMode === 'builtin' && subsystem === 'threads' && effectiveSpec.startsWith('node:')) {
+        return proxyEnvForUrl(baseEnv, requireThreadNode(effectiveSpec.slice(5)));
+    }
     let proxyUrl: string | null = null;
     if (opts?.isClaudeCli) {
         // Claude Code defaults to External Proxy (user's own OS/env/custom static proxy or OS VPN)

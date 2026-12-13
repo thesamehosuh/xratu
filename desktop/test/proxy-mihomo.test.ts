@@ -1642,11 +1642,10 @@ test('Claude Code static-IP proxy guards, env sanitization, and scheduled routin
             });
             assert.match(pinnedEnv.HTTPS_PROXY ?? '', new RegExp(`n-${enabledNodeId}`));
 
-            const missingNodeEnv = buildProxyEnvForSubprocess('node:does-not-exist', {}, {
+            assert.throws(() => buildProxyEnvForSubprocess('node:does-not-exist', {}, {
                 subsystem: 'threads',
                 isClaudeCli: true,
-            });
-            assert.equal(missingNodeEnv.HTTPS_PROXY, undefined, 'Disabled/missing pinned node must not fall back to rotating pool');
+            }), /unavailable|not available|disabled|missing/i);
 
             // 6. Threads.setThreadProxyRoute rejects auto-switch presets on Claude threads
             const repo = path.join(tmp, 'repo');
@@ -1990,7 +1989,8 @@ test('Overlapping profiles keep independent node identities, pins and CLI verdic
         waitForPin = true;
         const hunt = mgr.huntWorkingNode({ target: 'opencode', reason: 'manual', model: 'big-pickle', useOpenCodeCli: true,
             wallClockMs: 3000 });
-        await started.promise;
+        await Promise.race([started.promise, hunt.then(result => { throw new Error('Hunt ended before probe start: ' + result.reason); }),
+            new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('Probe did not start')), 5000); timer.unref(); })]);
         await mgr.setProviderScopeRoute('opencode-free', `node:${pin}`);
         assert.equal((await hunt).reason, 'aborted');
         assert.equal(mgr.getStatus().hunt, null);

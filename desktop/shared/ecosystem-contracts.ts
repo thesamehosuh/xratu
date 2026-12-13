@@ -265,7 +265,7 @@ export const skillPreview = z.strictObject({
     revision: marketReceipt.shape.revision,
     token: z.uuid(),
     name: z.string().max(64),
-    content: z.string().max(1_000_000),
+    content: z.string().max(1_000_000).refine(value => new TextEncoder().encode(value).length <= 1_000_000),
     files: z.array(z.string().max(1024)).max(2048),
     bytes: z.int().nonnegative(),
 });
@@ -298,7 +298,7 @@ export const saveSkillCmd = z.strictObject({
     type: z.literal('saveSkill'),
     projectId: projectId.optional(),
     dirPath: z.string().min(1).max(4096),
-    content: z.string().max(1_000_000),
+    content: z.string().max(1_000_000).refine(value => new TextEncoder().encode(value).length <= 1_000_000),
 });
 export const deleteSkillCmd = z.strictObject({
     type: z.literal('deleteSkill'),
@@ -419,7 +419,7 @@ export const ecosystemReplies = [
     z.strictObject({
         status: z.literal('skillContent'),
         dirPath: z.string().max(4096),
-        content: z.string().max(1_000_000),
+        content: z.string().max(1_000_000).refine(value => new TextEncoder().encode(value).length <= 1_000_000),
     }),
     z.strictObject({
         status: z.literal('instructionsState'),

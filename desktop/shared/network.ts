@@ -71,7 +71,7 @@ export const builtinProxyConfigSchema = z.strictObject({
     customBinaryPath: z.string().trim().max(1024).optional(),
     autoUpdateHours: z.number().int().min(0).max(168).optional(),
     subsystemDefaults: subsystemDefaultsSchema.optional(),
-    disabledNodeIds: z.array(z.string().max(80)).max(2000).optional(),
+    disabledNodeIds: z.array(z.string().max(80)).optional(),
 });
 export type BuiltinProxyConfig = z.infer<typeof builtinProxyConfigSchema>;
 
@@ -256,10 +256,11 @@ export const builtInProxyStatusSchema = z.strictObject({
         customBinaryPath: z.string().max(1024),
         autoUpdateHours: z.number().int().min(0).max(168),
         subsystemDefaults: resolvedSubsystemDefaultsSchema,
-        disabledNodeIds: z.array(z.string().max(80)).max(2000),
+        disabledNodeIds: z.array(z.string().max(80)),
     }),
     subscriptions: z.array(proxySubscriptionViewSchema).max(64),
-    nodes: z.array(proxyNodeViewSchema).max(2000),
+    nodes: z.array(proxyNodeViewSchema),
+    probes: z.array(z.object({ id: z.string(), latencyMs: z.number().nullable(), ok: z.boolean() })).optional(),
     hunt: proxyHuntActivitySchema.nullable(),
     vaultMode: z.enum(['keyring', 'memory']).optional(),
     vaultState: z.enum(['empty', 'unlocked', 'locked', 'error', 'memory']).optional(),
