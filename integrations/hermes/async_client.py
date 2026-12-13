@@ -80,8 +80,12 @@ class Stream:
                 self.closed = True
                 if not self.reading:
                     self.iterator.close()
-        await control(close)
-        await asyncio.wait_for(asyncio.shield(asyncio.create_task(control(self.call.cancel))), 8)
+        async def shutdown():
+            try:
+                await control(close)
+            finally:
+                await control(self.call.cancel)
+        await asyncio.wait_for(asyncio.shield(asyncio.create_task(shutdown())), 8)
 
     async def close(self):
         await self.aclose()

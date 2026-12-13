@@ -165,9 +165,10 @@ async function prepare(source: string, skillId: string, projectId?: string) {
     for (const candidate of candidates) {
         if (!validMarketPath(candidate.path) || !/^100(644|755)$/.test(candidate.mode)
             || !candidate.size || candidate.size > MAX_RAW_FILE_BYTES) throw new MarketError('marketInvalid');
+        const raw = await blob(source, { ...candidate, relative: 'SKILL.md' }, signal);
         let content: string;
-        try { content = new TextDecoder('utf-8', { fatal: true }).decode(await blob(source, { ...candidate, relative: 'SKILL.md' }, signal)); }
-        catch (error) { if (error instanceof MarketError) throw error; throw new MarketError('marketInvalid'); }
+        try { content = new TextDecoder('utf-8', { fatal: true }).decode(raw); }
+        catch { throw new MarketError('marketInvalid'); }
         const { name, description, body } = parseSkillMd(content);
         if (name !== skillId) continue;
         if (!NAME_RE.test(name) || name.length > MAX_NAME_CHARS || !validMarketPath(name)

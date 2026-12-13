@@ -371,10 +371,15 @@ export function getProxyDispatcherForUrl(
     return getOrCreateProxyAgent(decision.proxyUrl);
 }
 
-export async function selectDownloadRoute(url: URL, route: ProxyRouteSpec, signal: AbortSignal): Promise<ProxyRouteSpec> {
+export async function selectDownloadRoute(url: URL, route: ProxyRouteSpec, signal: AbortSignal, resume = false): Promise<ProxyRouteSpec> {
     const effective = route === 'inherit'
         ? normalizeBuiltinProxyConfig(currentConfig.builtin).subsystemDefaults.downloads : route;
-    if (effective !== 'auto' && effective !== 'fastest') return route;
+    signal.throwIfAborted();
+    if (effective !== 'direct' && currentConfig.proxyMode === 'builtin' && mihomoManager && !mihomoManager.isRunning()) {
+        await mihomoManager.ensureCoreRunning();
+        signal.throwIfAborted();
+    }
+    if (resume || (effective !== 'auto' && effective !== 'fastest')) return route;
     const decision = resolveProxyUrlForRoute(url.href, route, { subsystem: 'downloads' });
     if (!decision.usingBuiltIn || decision.effectiveRoute !== 'proxy' || !mihomoManager) return route;
     const node = await mihomoManager.findFastestDownloadNode(url.origin, signal);

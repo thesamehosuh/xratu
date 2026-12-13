@@ -95,5 +95,6 @@ test('clipped tool JSON and null history rows preserve the surrounding answer', 
     const text = clipHistoryContent('Before' + start + payload + '</hermes_tool_call>After', 436);
     const turn = { text: 'request', toolId: nonce };
     assert.equal(hermesAnswer(text, turn), 'BeforeAfter');
+    assert.equal(hermesAnswer(text.replace('After', 'Middle' + tag + 'After'), turn), 'BeforeMiddleAfter');
     assert.doesNotThrow(() => visibleConversation([null, { ...row('1', 'assistant', text), hermes: turn }]));
 });

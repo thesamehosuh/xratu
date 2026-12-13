@@ -81,9 +81,9 @@ export function hermesAnswer(text: string, turn: HermesTurn, streaming = false):
         // A storage trim may have removed JSON delimiters inside the tool block.
         if (!streaming && (end < 0 || !text.slice(end).trimStart().startsWith(close))) {
             const marker = /\n\[\.\.\.clipped \d+ chars\.\.\.\]\n/.exec(text.slice(start));
-            const last = text.lastIndexOf(close);
-            if (marker && last > start + marker.index) {
-                from = last + close.length;
+            const boundary = marker ? text.indexOf(close, start + marker.index + marker[0].length) : -1;
+            if (boundary >= 0) {
+                from = boundary + close.length;
                 continue;
             }
         }

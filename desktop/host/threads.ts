@@ -2117,7 +2117,7 @@ export class Threads {
                 ...(runtimeMeta.contextWindow ? { contextWindow: runtimeMeta.contextWindow } : {}),
                 ...(runtimeMeta.maxOutputLimit ? { maxOutputLimit: runtimeMeta.maxOutputLimit } : {}),
                 fetch: modelTransport(target.endpoint, !!target.key, {
-                    routeResolver: () => this.active.get(sessionId)?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                    routeResolver: () => opts.parentRun?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                 }),
             };
         };
@@ -2203,7 +2203,7 @@ export class Threads {
                 };
             },
             runNative: (assignment) => runNativeSubagent(assignment, this.directory, engineCfg,
-                this.active.get(sessionId)?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                opts.parentRun?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                 assignment.source.worktreePath ?? opts.workspace,
                 this.resolveAntigravityAuth),
             onSessions: (sessions: ChildSession[]) => {
@@ -2350,7 +2350,7 @@ export class Threads {
                         sessionId,
                         callId: call.id,
                         readTracker: tracker,
-                        threadProxyRoute: this.active.get(sessionId)?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
+                        threadProxyRoute: opts.parentRun?.proxyRoute ?? this.cachedThreadMeta(project.id, sessionId)?.proxyRoute ?? 'inherit',
                         allowBackground: false,
                         onOutput,
                         signal: childSignal,
@@ -3454,7 +3454,7 @@ export class Threads {
                 if (!admitted && prior) {
                     const previous = prior;
                     await this.updateThreadMeta(project.id, accepted.sessionId, meta => ({
-                        ...meta, externalOrigin: previous.externalOrigin, settledAt: previous.settledAt,
+                        ...meta, externalOrigin: previous.externalOrigin, settledAt: meta.settledAt ?? previous.settledAt,
                     }));
                 }
             } finally {
@@ -6822,6 +6822,7 @@ export class Threads {
                         free: runtimeMeta.free,
                     });
                     let attemptedRoute: ReturnType<typeof resolveNativeOpenCodeRouteNode> | undefined;
+                    let dispatchedRoute: ProxyRouteSpec = 'inherit';
                     let requestStartedAt = 0;
                     const transport = modelTransport(target.endpoint, !!target.key, {
                         routeResolver: () => {
@@ -6829,6 +6830,7 @@ export class Threads {
                             const mgr = isOpenCodeFreeNativeTurn && isBuiltInProxyActive() ? getMihomoManager() : null;
                             attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, route,
                                 normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin)) : undefined;
+                            dispatchedRoute = route;
                             requestStartedAt = Date.now();
                             return route;
                         },
@@ -6838,8 +6840,7 @@ export class Threads {
                             if (decision.effectiveRoute === 'direct') attemptedRoute = { nodeId: 'DIRECT', nodeName: 'Direct', effectiveRoute: 'direct' };
                             else {
                                 const mgr = decision.usingBuiltIn ? getMihomoManager() : null;
-                                const route = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
-                                attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, route,
+                                attemptedRoute = mgr ? resolveNativeOpenCodeRouteNode(mgr, dispatchedRoute,
                                     normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin)) : undefined;
                             }
                         },

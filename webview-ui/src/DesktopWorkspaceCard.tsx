@@ -188,6 +188,8 @@ export function DesktopWorkspaceCard({
             } else if (res.status === 'error') {
                 if (res.detailKey === 'worktreeSetupFailed') {
                     onRefreshGit();
+                    const wtRes = await window.workspace.listWorktrees(project.id).catch(() => undefined);
+                    if (wtRes?.status === 'worktrees') setWorktrees(wtRes.worktrees);
                     setGitMessage([labels.worktreeSetupFailed, res.detail].join('\n'));
                 } else setGitMessage(res.detail || labels[res.code]);
             }

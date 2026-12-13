@@ -34,3 +34,5 @@ reviews:
     - "!desktop/shared/version.ts"
     - "!integrations/hermes/tests/test_native_models.py"
     - "!packages/engine/test/test-bounded-read.mjs"
+    - "!desktop/test/workflows.test.ts"
+    - "!integrations/hermes/tests/test_setup.py"

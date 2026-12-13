@@ -2076,3 +2076,22 @@ test('inherited model routes cannot fall back to direct when the built-in core f
         applyNetworkConfig(defaultNetworkConfig);
     }
 });
+
+test('headless download selection starts the built-in core before probing or resuming', async () => {
+    let running = false;
+    applyNetworkConfig({ ...defaultNetworkConfig, proxyMode: 'builtin' });
+    setMihomoManager({ isRunning: () => running, ensureCoreRunning: async () => (running = true),
+        getMuxProxyUrl: () => 'http://127.0.0.1:8888', describeRoute: () => 'fastest',
+        findFastestDownloadNode: async () => 'chosen' } as unknown as MihomoManager);
+    try {
+        const url = new URL('https://example.com/file');
+        const signal = new AbortController().signal;
+        assert.equal(await selectDownloadRoute(url, 'fastest', signal), 'node:chosen');
+        running = false;
+        assert.equal(await selectDownloadRoute(url, 'fastest', signal, true), 'fastest');
+        assert.equal(running, true);
+    } finally {
+        setMihomoManager(null);
+        applyNetworkConfig(defaultNetworkConfig);
+    }
+});

@@ -345,11 +345,11 @@ export async function commitGitChanges(
     };
 }
 
-export async function listGitWorktrees(projectRoot: string): Promise<WorktreeInfo[]> {
+export async function listGitWorktrees(projectRoot: string, limit = 64): Promise<WorktreeInfo[]> {
     const res = await runGit(projectRoot, ['worktree', 'list', '--porcelain']);
     if (res.code !== 0) return [];
     const canonicalRoot = await realpath(projectRoot).catch(() => path.resolve(projectRoot));
-    const entries = parseWorktreeList(res.stdout).slice(0, 64);
+    const entries = parseWorktreeList(res.stdout).slice(0, limit);
     const out: WorktreeInfo[] = [];
     for (const entry of entries) {
         const resolved = await realpath(entry.path).catch(() => path.resolve(entry.path));
@@ -449,7 +449,7 @@ export async function retryGitWorktreeSetup(
     projectRoot: string, retained: { worktreePath: string; branch: string },
     options: { setupScripts?: ProjectScript[]; signal?: AbortSignal },
 ): ReturnType<typeof createGitWorktree> {
-    const worktrees = await listGitWorktrees(projectRoot);
+    const worktrees = await listGitWorktrees(projectRoot, Infinity);
     const match = worktrees.find(entry => entry.path === retained.worktreePath && entry.branch === retained.branch
         && !entry.isPrimary && !entry.prunable && !entry.bare && !entry.detached);
     if (!match || await realpath(match.path).catch(() => undefined) !== match.path) {

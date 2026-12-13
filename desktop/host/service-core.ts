@@ -626,22 +626,29 @@ async function handle(command: Command, external?: ExternalCallContext, signal?:
 
 // These paths come only from successful Git creation in this service. A retry
 // must match the initiating thread (or new-thread action), branch and base.
+const pendingWorktrees = new Set<string>();
 const retainedWorktrees = new Map<string, { worktreePath: string; branch: string }>();
 async function prepareProjectWorktree(project: ProjectedProject, command: { branch?: string; baseRef?: string; sessionId?: string } = {}, signal?: AbortSignal) {
     const prefs = await store.getDesktopPrefs();
     const key = JSON.stringify([project.id, command.sessionId, command.branch, command.baseRef]);
-    const setupScripts = prefs.worktreeRunSetupScripts ? project.scripts : [];
+    if (pendingWorktrees.has(key)) return { ok: false as const, error: 'Worktree setup is already in progress.' };
     const retained = retainedWorktrees.get(key);
-    const created = retained
-        ? await retryGitWorktreeSetup(project.path, retained, { signal, setupScripts })
-        : await createGitWorktree(boot[0], project.path, {
-            signal, branch: command.branch, branchPrefix: prefs.worktreeBranchPrefix,
-            baseRef: command.baseRef, slugHint: command.branch || project.name, setupScripts,
-        });
-    if (created.ok && (created.setupFailed || signal?.aborted)) {
-        retainedWorktrees.set(key, { worktreePath: created.worktreePath, branch: created.branch });
-    } else retainedWorktrees.delete(key);
-    return created;
+    if (retained) pendingWorktrees.add(key);
+    try {
+        const setupScripts = prefs.worktreeRunSetupScripts ? project.scripts : [];
+        const created = retained
+            ? await retryGitWorktreeSetup(project.path, retained, { signal, setupScripts })
+            : await createGitWorktree(boot[0], project.path, {
+                signal, branch: command.branch, branchPrefix: prefs.worktreeBranchPrefix,
+                baseRef: command.baseRef, slugHint: command.branch || project.name, setupScripts,
+            });
+        if (created.ok && (created.setupFailed || signal?.aborted)) {
+            retainedWorktrees.set(key, { worktreePath: created.worktreePath, branch: created.branch });
+        } else if (retained) retainedWorktrees.delete(key);
+        return created;
+    } finally {
+        if (retained) pendingWorktrees.delete(key);
+    }
 }
 
 function retainedWorktreeError(created: { worktreePath: string; setupOutput?: string }): Reply {

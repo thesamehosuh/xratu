@@ -884,7 +884,7 @@ export class ProjectStore {
                 // Keep selection independent of pin order. Archived folders stay recoverable by ID.
                 if (fields.archived !== undefined && !!target.archived !== fields.archived) {
                     const rest = projects.filter(entry => entry.id !== target.id);
-                    rest.splice(fields.archived ? rest.length : Math.min(1, rest.length), 0, updated);
+                    rest.splice(fields.archived ? rest.length : rest.findIndex(entry => !entry.archived) + 1, 0, updated);
                     state = preferences.parse({ ...state, projects: rest });
                 } else {
                     state = preferences.parse({ ...state, projects });

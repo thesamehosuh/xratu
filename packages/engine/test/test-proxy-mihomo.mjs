@@ -894,3 +894,11 @@ test('v2rayN HTTP preserves TLS and explicit port 80 through import', async () =
     assert.deepEqual(nodes.map(node => node.port), [80, 8443, 80]);
     assert.equal(nodes[1].mihomo.tls, true);
 });
+
+test('Shadowsocks normalizes abbreviated loopback hosts in both URI formats', () => {
+    const credentials = 'aes-256-gcm:secret';
+    const authority = credentials + '@127.1:8388';
+    for (const uri of ['ss://' + authority, 'ss://' + Buffer.from(authority).toString('base64')]) {
+        assert.equal(parseSubscriptionPayload(uri).nodes.length, 0);
+    }
+});

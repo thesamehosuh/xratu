@@ -559,9 +559,9 @@ function parseShadowsocksUri(line: string, seenIds: Set<string>): NormalizedProx
         cipher = sanitizeText(decodedUser.slice(0, colon), 64);
         password = sanitizeText(decodedUser.slice(colon + 1), 256);
         try {
-            const parsedHost = new URL(`tcp://${hostPort}`);
+            const parsedHost = new URL(`http://${hostPort}`);
             server = sanitizeText(parsedHost.hostname.replace(/^\[|\]$/g, ''), 255);
-            port = validPort(parsedHost.port);
+            port = validPort(parsedHost.port || (/:0*80$/.test(hostPort) ? '80' : ''));
         } catch {
             return { error: 'Invalid host:port in ss://' };
         }
@@ -576,9 +576,9 @@ function parseShadowsocksUri(line: string, seenIds: Set<string>): NormalizedProx
         cipher = sanitizeText(creds.slice(0, colon), 64);
         password = sanitizeText(creds.slice(colon + 1), 256);
         try {
-            const parsedHost = new URL(`tcp://${hostPort}`);
+            const parsedHost = new URL(`http://${hostPort}`);
             server = sanitizeText(parsedHost.hostname.replace(/^\[|\]$/g, ''), 255);
-            port = validPort(parsedHost.port);
+            port = validPort(parsedHost.port || (/:0*80$/.test(hostPort) ? '80' : ''));
         } catch {
             return { error: 'Invalid host:port in legacy ss://' };
         }

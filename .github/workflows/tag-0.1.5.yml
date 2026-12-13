@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           tag=v0.1.5
           ref="refs/tags/$tag"
-          existing=$(git ls-remote --refs origin "$ref" | cut -f1)
+          existing=$(git ls-remote origin "$ref" "$ref^{}" | awk '/\^\{\}$/ { peeled=$1; next } { raw=$1 } END { print peeled ? peeled : raw }')
           if [[ -z "$existing" ]]; then
             git push origin "HEAD:$ref"
           elif [[ "$existing" != "$(git rev-parse HEAD)" ]]; then
