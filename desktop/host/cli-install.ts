@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { isNewerVersion } from '../shared/updater-contracts';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
@@ -81,9 +82,12 @@ function refreshPlugin(source: string, target: string, adopt = false, checkOnly 
     let previous: Manifest | undefined;
     if (entryExists(target)) {
         if (fs.lstatSync(target).isSymbolicLink()) throw new Error(`Preserving symlinked plugin: ${target}`);
-        if (fs.existsSync(path.join(target, marker))) {
-            previous = readJson<Manifest>(path.join(target, marker));
+        const markerPath = path.join(target, marker);
+        if (entryExists(markerPath)) {
+            if (fs.lstatSync(markerPath).isSymbolicLink()) throw new Error(`Preserving symlink in plugin: ${target}`);
+            previous = readJson<Manifest>(markerPath);
             if (!validManifest(previous)) throw new Error(`Invalid ownership manifest: ${target}`);
+            if (isNewerVersion(previous.version, manifest.version)) throw new Error(`Preserving newer Hermes plugin: ${target}`);
             for (const [name, digest] of Object.entries(previous.files)) {
                 rejectLinkAncestors(target, name);
                 const file = path.join(target, name);
@@ -125,6 +129,34 @@ function refreshPlugin(source: string, target: string, adopt = false, checkOnly 
 
 function hermesOwnsPlugin(home: string): boolean {
     return fs.existsSync(path.join(home, 'plugins', 'xratu', 'plugin.yaml'));
+}
+
+export function canInstallHermesPlugin(source: string, home: string): boolean {
+    if (hermesOwnsPlugin(home)) return false;
+    for (const [kind, relative] of [['provider', 'model-providers/xratu'], ['controls', 'xratu-controls']]) {
+        const target = path.join(home, 'plugins', relative);
+        if (!entryExists(target)) continue;
+        try { refreshPlugin(path.join(source, kind), target, false, true); }
+        catch { return false; }
+    }
+    return true;
+}
+
+export function hermesPluginAction(source: string, home: string): 'install' | 'update' | 'none' {
+    if (hermesOwnsPlugin(home)) return 'none';
+    let action: 'install' | 'update' | 'none' = 'none';
+    for (const [kind, relative] of [['provider', 'model-providers/xratu'], ['controls', 'xratu-controls']]) {
+        const bundled = verifiedManifest(path.join(source, kind));
+        const target = path.join(home, 'plugins', relative);
+        if (!entryExists(target)) { action = 'install'; continue; }
+        if (!entryExists(path.join(target, marker))) return 'none';
+        const installed = readJson<Manifest>(path.join(target, marker));
+        if (!validManifest(installed) || isNewerVersion(installed.version, bundled.version)) return 'none';
+        try { refreshPlugin(path.join(source, kind), target, false, true); }
+        catch { return 'none'; }
+        if (action !== 'install' && JSON.stringify(installed.files) !== JSON.stringify(bundled.files)) action = 'update';
+    }
+    return action;
 }
 
 function updateHermes(source: string, home: string, adopt: boolean): void {

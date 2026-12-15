@@ -210,8 +210,12 @@ export class ProjectService {
         const { promise, resolve } = Promise.withResolvers<Reply>();
         // CLI pool checks run up to three standalone probes at a time. Results
         // stream while they run, even if several batches hit the 25s timeout.
-        const timeoutMs = command.type === 'proxyTestNodes' && command.useOpenCodeCli
-            ? 15 * 60_000 : longRunningCommandTypes.has(command.type) ? longRequestTimeout : defaultRequestTimeout;
+        const isOpenCodePoolCmd = command.type === 'proxyTestNodes' || command.type === 'proxyFindWorkingNode';
+        const timeoutMs = isOpenCodePoolCmd && command.useOpenCodeCli
+            ? 15 * 60_000
+            : isOpenCodePoolCmd && command.target === 'opencode'
+                ? 5 * 60_000
+                : longRunningCommandTypes.has(command.type) ? longRequestTimeout : defaultRequestTimeout;
         const timer = setTimeout(() => {
             const entry = this.pending.get(id);
             if (!entry) return;

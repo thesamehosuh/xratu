@@ -62,7 +62,7 @@ import {
 import { historyCommit, historyList, historyRead } from '../shared/history-import';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
-    bridgeReply, browseFolders, channels, clipboardText, externalUrl, listAttention, listDirectory, locale, visibleThreads,
+    hermesAction, hermesResult, bridgeReply, browseFolders, channels, clipboardText, externalUrl, listAttention, listDirectory, locale, visibleThreads,
   projectId, readFileContent, removeProject, updateProject, windowState, type WorkspaceBridge, type BridgeReply, type WindowState,
 } from '../shared/contracts';
 
@@ -402,6 +402,7 @@ const bridge: WorkspaceBridge = {
         createApiTokenCmd.parse({ ...input, type: 'createApiToken' })),
     revokeApiToken: (tokenId) => invoke(channels.revokeApiToken,
         revokeApiTokenCmd.parse({ type: 'revokeApiToken', tokenId })),
+    hermesPlugin: async action => hermesResult.parse(await ipcRenderer.invoke(channels.hermesPlugin, hermesAction.parse(action))),
     getAppUpdateState: () => invoke(channels.getAppUpdateState,
         getAppUpdateStateCmd.parse({ type: 'getAppUpdateState' })),
     checkAppUpdates: (force, silent) => invoke(channels.checkAppUpdates,

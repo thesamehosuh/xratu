@@ -44,7 +44,7 @@ export async function serveInBackground(args: string[], dataDir?: string): Promi
         // A concurrent launcher may win the profile lock. Its discovery publication
         // is the success signal even if our own child exits first.
         const watcher = watch(directory, () => { void existing().then(value => { if (value) finish(undefined, value); }); });
-        const timer = setTimeout(() => finish(new Error(`Xratu server did not become ready. See ${logPath}`)), 20_000);
+        const timer = setTimeout(() => finish(new Error(`Xratu server did not become ready. See ${logPath}`)), 35_000);
         child.once('error', error => finish(error));
         child.on('message', value => {
             if (value && typeof value === 'object' && 'ready' in value && value.ready === true) {

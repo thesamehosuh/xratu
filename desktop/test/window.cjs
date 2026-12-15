@@ -443,7 +443,7 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
             'detectCliEngines', 'detectLocalProxies', 'detectMcpInstall', 'detectProjectScripts',
             'discoverLocalRuntimes', 'dismissPromptSuggestion', 'downloadAction', 'downloadAppUpdate', 'editAction', 'exportMarkdown', 'forkThread',
             'getAppUpdateState', 'getExternalApiState', 'getInstructions', 'getNetworkState',
-            'getUsageState', 'gitBranches', 'gitCheckout', 'gitCommit', 'gitDiff', 'gitStage', 'gitStatus',
+            'getUsageState', 'gitBranches', 'gitCheckout', 'gitCommit', 'gitDiff', 'gitStage', 'gitStatus', 'hermesPlugin',
             'initGitProject', 'inspectConnectionModels', 'inspectModels', 'installAntigravityEngine', 'installAppUpdate', 'installOpenCodeEngine', 'installSkill', 'killBackgroundJob',
             'linkPullRequest', 'listAgentProfiles', 'listAttention', 'listBackgroundJobs', 'listChildSessions',
             'listDirectory', 'listDownloads', 'listHistory', 'listHooks', 'listMcpState', 'listPullRequests',
@@ -700,7 +700,7 @@ test('maintenance omits removed history and metadata controls; history service p
         };
 
         const panel = await openDataSettings();
-        await panel.getByText('Xratu 0.1.5', { exact: true }).waitFor();
+        await panel.getByText('Xratu 0.1.6', { exact: true }).waitFor();
         await panel.getByRole('button', { name: 'Check for updates', exact: true }).click();
         assert.equal(await page.getByRole('dialog', { name: 'App updates', exact: true }).count(), 0);
         assert.equal(await panel.getByRole('button', { name: 'Import extension history' }).count(), 0);
@@ -747,7 +747,7 @@ test('maintenance omits removed history and metadata controls; history service p
         assert.equal(await prompt.inputValue(), 'Keep my draft');
         await page.reload();
         const reopenedPanel = await openDataSettings();
-        await reopenedPanel.getByText('Xratu 0.1.5', { exact: true }).waitFor();
+        await reopenedPanel.getByText('Xratu 0.1.6', { exact: true }).waitFor();
         const currentItem = imported.items.find(item => item.title === 'Current conversation');
         const currentThread = await page.evaluate(({ id, itemId }) => window.workspace.readHistory(id, itemId),
             { id: archive.id, itemId: currentItem.id });
@@ -3410,7 +3410,7 @@ test('Phase E: Xratu visual identity, spacious left sidebar, translucent Add Pro
 
         // Maintenance & about
         await settings.locator('.desktop-settings-nav').getByRole('button', { name: 'Maintenance & about', exact: true }).click();
-        await settings.getByText('Xratu 0.1.5', { exact: true }).waitFor();
+        await settings.getByText('Xratu 0.1.6', { exact: true }).waitFor();
 
         // Verify desktopPrefs persisted cleanly to projects.json
         const persisted = JSON.parse(await fs.readFile(path.join(profile, 'projects.json'), 'utf8'));
@@ -4638,7 +4638,14 @@ test('Hermes sits above Settled and renders only the conversation in both locale
     let app;
     try {
         await fs.mkdir(repo);
-        app = await launch(profile, { XRATU_CLI_INSTALL_ROOT: path.join(root, 'test-cli') });
+        const hermesHome = path.join(root, 'hermes-home');
+        const bin = path.join(root, 'bin');
+        await fs.mkdir(bin);
+        if (process.platform !== 'win32') {
+            await fs.writeFile(path.join(bin, 'hermes'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
+        }
+        app = await launch(profile, { XRATU_CLI_INSTALL_ROOT: path.join(root, 'test-cli'),
+            HERMES_HOME: hermesHome, PATH: [bin, process.env.PATH].join(path.delimiter) });
         const page = await app.firstWindow();
         page.setDefaultTimeout(10_000);
         await page.setViewportSize({ width: 1280, height: 740 });
@@ -4659,6 +4666,15 @@ test('Hermes sits above Settled and renders only the conversation in both locale
             await window.workspace.organizeThread({ projectId: project.id, sessionId: normal, action: 'pin' });
             return { projectId: project.id, sessionId };
         });
+        if (process.platform !== 'win32') {
+            const install = page.locator('.hermes-install');
+            await install.waitFor();
+            assert.equal(await install.getAttribute('aria-label'), 'Install Hermes plugin');
+            await install.click();
+            await install.waitFor({ state: 'detached' });
+            await fs.stat(path.join(hermesHome, 'plugins/model-providers/xratu/.xratu-managed.json'));
+            await fs.stat(path.join(hermesHome, 'plugins/xratu-controls/.xratu-managed.json'));
+        }
         // Legacy snapshots predate the Hermes marker and can be clipped inside
         // tool schemas, even when the final user message is intact.
         const dir = path.join(profile, 'projects', projectId, 'sessions');
@@ -4674,7 +4690,7 @@ test('Hermes sits above Settled and renders only the conversation in both locale
             { id: first, role: 'user', status: 'complete', content: prefix + tools + '\n[...clipped 4100 chars...]\nhidden system"}, {"role": "user", "content": "What changed?"}]' },
             { id: first, role: 'assistant', status: 'complete', content: `<hermes_tool_call id="${nonce}">hidden arguments</hermes_tool_call>` },
             { id: second, role: 'user', status: 'complete', content: 'Continue this Hermes conversation. ' + tools + '\nConversation:\n[{"role":"tool","content":"hidden result"}]' },
-            { id: second, role: 'assistant', status: 'complete', content: 'The tests passed.' },
+            { id: second, role: 'assistant', status: 'complete', mode: 'plan', content: 'The tests passed.' },
         ];
         for (const item of [snapshot, index[sessionId]]) {
             Object.assign(item, { title: prefix.slice(0, 47) + '…', renamed: false, messageCount: 4 });
@@ -4697,6 +4713,8 @@ test('Hermes sits above Settled and renders only the conversation in both locale
             await sidebar.getByText('What changed?', { exact: true }).click();
             const transcript = page.locator('.desktop-transcript-area');
             await transcript.getByText('The tests passed.', { exact: true }).waitFor();
+            assert.equal(await page.locator('.desktop-plan-approval').count(), 0);
+            assert.equal(await sidebar.locator('.desktop-hermes-conversation').count(), 1);
             assert.match(await transcript.innerText(), /What changed\?/);
             assert.doesNotMatch(await transcript.innerText(), /hidden|hermes_tool_call|Conversation:|runtime behind Hermes/);
             assert.equal(await sidebar.getByText('Desktop chat').count(), 0);

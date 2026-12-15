@@ -20,6 +20,7 @@ import { startHeadlessXratuServer } from './headless-server';
 import { serveInBackground } from './serve-background';
 import { serveWithDesktopRuntime } from './serve-desktop';
 import { spawnSync } from 'node:child_process';
+import { resolveWindowsCliSpawn } from './cli-engines';
 import os from 'node:os';
 import { cliInstallPaths, installHermesIntegration } from './cli-install';
 
@@ -308,21 +309,41 @@ async function main(): Promise<void> {
         const source = path.join(__dirname, 'integrations', 'hermes');
         const root = process.env.XRATU_CLI_INSTALL_ROOT || cliInstallPaths().root;
         installHermesIntegration(source, root, home, flagBool(flags, 'adopt'));
-        const environment = { ...process.env, HERMES_HOME: home };
+        const environment: NodeJS.ProcessEnv = { ...process.env, HERMES_HOME: home };
+        if (process.platform === 'win32') {
+            const currentPath = environment.PATH ?? environment.Path ?? '';
+            delete environment.Path;
+            environment.PATH = [
+                currentPath,
+                path.join(os.homedir(), '.local', 'bin'),
+                path.join(home, 'hermes-agent', 'venv', 'Scripts'),
+            ].filter(Boolean).join(path.delimiter);
+        }
+        const runHermes = (args: string[], opts: { encoding?: 'utf8'; stdio?: 'inherit' }) => {
+            if (process.platform !== 'win32') {
+                return spawnSync('hermes', args, { env: environment, windowsHide: true, ...opts });
+            }
+            const direct = spawnSync('hermes.exe', args, { env: environment, windowsHide: true, ...opts });
+            if ((direct.error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return direct;
+            const spec = resolveWindowsCliSpawn('hermes.cmd', args, 'win32', { env: environment });
+            return spawnSync(spec.file, spec.args, {
+                env: environment,
+                windowsHide: true,
+                ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+                ...opts,
+            });
+        };
         const key = 'platforms.telegram.extra.command_menu.priority';
-        const current = spawnSync('hermes', ['config', 'get', key, '--json'], { env: environment, encoding: 'utf8' });
+        const current = runHermes(['config', 'get', key, '--json'], { encoding: 'utf8' });
         if (current.error) throw current.error;
-        const value: unknown = current.status === 0 ? JSON.parse(current.stdout) : [];
+        const value: unknown = current.status === 0 ? JSON.parse(String(current.stdout ?? '[]')) : [];
         const priorities = typeof value === 'string' ? [value] : value ?? [];
         if (!Array.isArray(priorities) || !priorities.every(item => typeof item === 'string')) throw new Error('Invalid Hermes command menu priority; preserving configuration');
         for (const args of [
             ['plugins', 'enable', 'xratu-controls', '--no-allow-tool-override'],
             ...(!priorities.includes('proxy') ? [['config', 'set', key, JSON.stringify(['proxy', ...priorities])]] : []),
         ]) {
-            const result = spawnSync('hermes', args, {
-                env: environment,
-                stdio: 'inherit',
-            });
+            const result = runHermes(args, { stdio: 'inherit' });
             if (result.error || result.status !== 0) throw new Error(`Hermes configuration failed: ${result.error?.message || result.status}. Runtime files were installed; rerun this command to finish.`);
         }
         process.stdout.write(`Xratu Hermes integration installed in ${home}. Future Xratu app updates will refresh it. Restart a running Hermes gateway when idle to publish commands.\n`);
@@ -413,7 +434,7 @@ async function main(): Promise<void> {
             ...(flagInt(flags, 'port') !== undefined ? { port: flagInt(flags, 'port') } : {}),
             ...(modeLimit ? { defaultModeLimit: modeLimit } : {}),
             ...(flagBool(flags, 'no-local-auto-auth') ? { allowLocalAutoAuth: false } : {}),
-        }, jsonOut)) return;
+        }, jsonOut, defaultLocale)) return;
         const { core, status, dataDirectory } = await startHeadlessXratuServer({
             dataDir: flagString(flags, 'data-dir'),
             port: flagInt(flags, 'port'),

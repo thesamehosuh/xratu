@@ -62,7 +62,7 @@ import {
 } from '../shared/updater-contracts';
 import { buildCleanAppImageRelaunchEnv, isPathInsideDir, swapAppImageAtomic } from './app-updater';
 import { XRATU_APP_VERSION } from '../shared/version';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { historyPreview, historyCommit, historyList, historyRead } from '../shared/history-import';
 import { existsSync } from 'node:fs';
 import { readdir, readFile, unlink, writeFile } from 'node:fs/promises';
@@ -75,7 +75,7 @@ import {
 } from 'electron';
 import { z } from 'zod';
 import {
-    browseFolders, channels, clipboardText, command, externalUrl, listAttention, listDirectory, locale,
+    browseFolders, channels, clipboardText, command, hermesAction, externalUrl, listAttention, listDirectory, locale,
   projectId, readFileContent, removeProject, updateProject, visibleThreads, type BridgeReply, type Reply, type Locale, type WindowState,
 } from '../shared/contracts';
 import type { ServiceEvent } from '../shared/thread-contracts';
@@ -84,7 +84,7 @@ import { DesktopBrowserSessions } from './browser-host';
 import { ProjectService } from './service-client';
 import { isLinuxTilingDesktop, needsLinuxKeyringSwitch } from './linux-keyring';
 import { NotificationPolicy } from './notification-policy';
-import { cliInstallPaths, refreshCliInstallation } from './cli-install';
+import { canInstallHermesPlugin, hermesPluginAction, cliInstallPaths, refreshCliInstallation } from './cli-install';
 
 const entryUrl = 'xratu://app/';
 const appId = 'com.xratu.desktop';
@@ -651,6 +651,38 @@ function installIpc() {
         } finally {
             folderDialogOpen = false;
         }
+    });
+
+    let installingHermes = false;
+    let pendingHermesRetry: { home: string; action: 'install' | 'update' } | undefined;
+    ipcMain.handle(channels.hermesPlugin, async (event, ...args: unknown[]) => {
+        const input = z.tuple([hermesAction]).safeParse(args);
+        if (!canInvoke(event) || !input.success || installingHermes) return 'none';
+        const home = process.env.HERMES_HOME || path.join(app.getPath('home'), '.hermes');
+        const dirs = [...(process.env.PATH ?? '').split(path.delimiter), path.join(app.getPath('home'), '.local', 'bin'),
+            path.join(home, 'hermes-agent', 'venv', process.platform === 'win32' ? 'Scripts' : 'bin')];
+        const binNames = process.platform === 'win32' ? ['hermes.exe', 'hermes.cmd'] : ['hermes'];
+        const dir = dirs.find(d => path.isAbsolute(d) && binNames.some(name => existsSync(path.join(d, name))));
+        if (!dir || !path.isAbsolute(home)) return 'none';
+        try {
+            const source = path.join(__dirname, 'integrations', 'hermes');
+            const detected = hermesPluginAction(source, home);
+            const canRetry = pendingHermesRetry?.home === home && canInstallHermesPlugin(source, home);
+            const pending = canRetry ? pendingHermesRetry?.action : undefined;
+            if (pendingHermesRetry?.home === home && !canRetry) pendingHermesRetry = undefined;
+            const action = detected !== 'none' ? detected : pending ?? 'none';
+            if (action === 'none' || input.data[0] !== action) return action;
+            installingHermes = true;
+            const result = await new Promise<'done' | 'failed'>(resolve => {
+                execFile(process.execPath, [path.join(__dirname, 'xratu-cli.cjs'), 'integrations', 'hermes', 'install', '--home', home],
+                    { cwd: app.getPath('home'), windowsHide: true, timeout: 90_000,
+                        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PATH: [dir, process.env.PATH].filter(Boolean).join(path.delimiter) } },
+                    error => resolve(error ? 'failed' : 'done'));
+            });
+            pendingHermesRetry = result === 'done' ? undefined : { home, action };
+            return result;
+        } catch { return input.data[0] === 'check' ? 'none' : 'failed'; }
+        finally { installingHermes = false; }
     });
 
     ipcMain.handle(channels.read, async (event, ...args: unknown[]) => {
@@ -1368,17 +1400,26 @@ function createWindow() {
     void current.loadURL(entryUrl);
 }
 
-if (!app.requestSingleInstanceLock()) {
+const headlessApiOnly = apiOnly && app.commandLine.getSwitchValue('ozone-platform') === 'headless';
+if (!headlessApiOnly && !app.requestSingleInstanceLock()) {
     app.quit();
 } else {
-    app.on('second-instance', (_event, argv) => {
-        if (app.isReady() && service && !window && !quitting && !argv.includes('--api-only')) createWindow();
-        if (window?.isMinimized()) window.restore();
-        window?.focus();
-    });
-    app.on('activate', () => {
-        if (app.isReady() && service && !window && !quitting) createWindow();
-    });
+    let openAfterStartup = false;
+    if (!headlessApiOnly) {
+        app.on('second-instance', (_event, argv) => {
+            if (argv.includes('--api-only') || quitting) return;
+            if (!app.isReady() || !service) {
+                openAfterStartup = true;
+                return;
+            }
+            if (!window) createWindow();
+            if (window?.isMinimized()) window.restore();
+            window?.focus();
+        });
+        app.on('activate', () => {
+            if (app.isReady() && service && !window && !quitting) createWindow();
+        });
+    }
     app.on('window-all-closed', () => {
         if (!apiOnly && process.platform !== 'darwin') app.quit();
     });
@@ -1470,10 +1511,12 @@ if (!app.requestSingleInstanceLock()) {
                 });
             }
         });
+        const requestedLocale = locale.safeParse(app.commandLine.getSwitchValue('locale'));
+        const startupLocale: Locale = requestedLocale.success ? requestedLocale.data : defaultLocale;
         service = new ProjectService(
             path.join(__dirname, 'service.cjs'),
             app.getPath('userData'),
-            defaultLocale,
+            startupLocale,
             () => {
                 if (apiOnly) { app.exit(1); return; }
                 window?.webContents.send(channels.serviceLost);
@@ -1497,6 +1540,7 @@ if (!app.requestSingleInstanceLock()) {
         if (apiOnly) {
             void service.request({ type: 'getExternalApiState' }).then(reply => {
                 if (reply.status !== 'externalApiState' || !reply.state.running) app.quit();
+                else if (openAfterStartup && !window && !quitting) createWindow();
             });
         } else createWindow();
     });

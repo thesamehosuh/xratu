@@ -515,7 +515,7 @@ function firstUserText(uiHistory: any[]): string | null {
  */
 export class LocalSessionStore {
     private readonly rootDir: string;
-    private readonly hermesClassification = new Map<string, { updatedAt: number; hermes: boolean }>();
+    private readonly hermesClassification = new Map<string, { updatedAt: number; hermes: boolean; messageCount?: number; title?: string }>();
     private readonly legacyPath: string;
     /** Promise-chain mutex: every mutating operation runs serialized.
      *  Two concurrent saves share ONE snapshot.json.tmp path, so an
@@ -656,15 +656,29 @@ export class LocalSessionStore {
         // Pre-integration indices have no origin field. Inspect only candidates,
         // without rewriting a user's saved conversations or custom titles.
         for (const item of items) {
-            if (item.hermes !== undefined || (!item.renamed && !legacyHermesTitle(item.title))) continue;
+            // Earlier indices counted the user/title JSON pair as a conversation.
+            const possibleTitle = item.hermes && item.messageCount === 2;
+            if (!possibleTitle && (item.hermes !== undefined || (!item.renamed && !legacyHermesTitle(item.title)))) continue;
             const cached = this.hermesClassification.get(item.id);
-            if (cached?.updatedAt === item.updatedAt && !cached.hermes) continue;
+            if (cached?.updatedAt === item.updatedAt) {
+                if (cached.hermes) {
+                    item.hermes = true;
+                    item.messageCount = cached.messageCount;
+                    if (!item.renamed && cached.title) item.title = cached.title;
+                }
+                continue;
+            }
             const old = await this.load(item.id);
-            if (old && Array.isArray(old.uiHistory)) this.hermesClassification.set(item.id, { updatedAt: item.updatedAt, hermes: old.uiHistory.some(hermesTurn) });
-            if (!old || !Array.isArray(old.uiHistory) || !old.uiHistory.some(hermesTurn)) continue;
-            item.hermes = true;
-            item.messageCount = visibleConversation(old.uiHistory).length;
-            if (!item.renamed) item.title = deriveTitle(firstUserText(old.uiHistory) || 'Hermes', item.workspace);
+            if (!old || !Array.isArray(old.uiHistory)) continue;
+            const hermes = old.uiHistory.some(hermesTurn);
+            if (hermes) {
+                item.hermes = true;
+                item.messageCount = visibleConversation(old.uiHistory).length;
+                if (!possibleTitle && !item.renamed) item.title = deriveTitle(firstUserText(old.uiHistory) || 'Hermes', item.workspace);
+            }
+            this.hermesClassification.set(item.id, {
+                updatedAt: item.updatedAt, hermes, messageCount: item.messageCount, title: item.title,
+            });
         }
         return items;
     }

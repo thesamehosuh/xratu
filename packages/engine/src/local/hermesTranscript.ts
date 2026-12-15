@@ -30,7 +30,13 @@ export function parseHermesPrompt(prompt: string): HermesTurn | undefined {
     try {
         if (split >= 0) {
             const rows = JSON.parse(body.slice(split + delimiter.length));
-            if (Array.isArray(rows)) last = rows.at(-1);
+            if (Array.isArray(rows)) {
+                if (!tools && rows[0]?.role === 'system' && typeof rows[0].content === 'string'
+                    && rows[0].content.startsWith("You name chat sessions. Given the user's opening message,")) {
+                    return { ...turn, review: true };
+                }
+                last = rows.at(-1);
+            }
         }
     } catch { /* Try the intact final object of a clipped prompt below. */ }
     try {
@@ -50,7 +56,11 @@ export function parseHermesPrompt(prompt: string): HermesTurn | undefined {
 interface Row { id?: string; role?: string; content?: string; hermes?: HermesTurn; status?: string }
 export function hermesTurn(row?: Row): HermesTurn | undefined {
     if (row?.role !== 'user' || typeof row.content !== 'string') return;
-    if (typeof row.hermes?.text === 'string') return row.hermes;
+    // Older snapshots cached title requests as normal messages.
+    if (typeof row.hermes?.text === 'string') {
+        if (row.content.includes('You name chat sessions.') && parseHermesPrompt(row.content)?.review) return { text: '', review: true };
+        return row.hermes;
+    }
     return parseHermesPrompt(row.content);
 }
 

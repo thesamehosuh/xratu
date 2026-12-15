@@ -318,7 +318,7 @@ export class XratuMcpClient {
         return envelope.result ?? {};
     }
 
-    async initialize(clientName = 'xratu-sdk', clientVersion = '0.1.5'): Promise<Record<string, unknown>> {
+    async initialize(clientName = 'xratu-sdk', clientVersion = '0.1.6'): Promise<Record<string, unknown>> {
         const result = await this.request('initialize', {
             protocolVersion: '2025-06-18',
             capabilities: {},

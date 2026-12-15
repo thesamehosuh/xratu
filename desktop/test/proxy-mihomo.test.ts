@@ -338,6 +338,37 @@ test('MihomoManager encrypts subscriptions with keyring master key, masks secret
             await locked.shutdown();
         }
 
+        let available = false;
+        const ctrl = await startMockMihomoController();
+        try {
+            netCfg = { ...netCfg, proxyMode: 'builtin' };
+            const delayed = new MihomoManager({
+                dataDir: dir, emitEvent: () => undefined, autoStart: false,
+                keyring: { ...keyring, unseal: async (...args) => available ? keyring.unseal(...args) : undefined },
+                getNetworkConfig: () => netCfg, saveBuiltinConfig: async () => undefined,
+                getSystemProxy: async () => null,
+                mockEndpoints: {
+                    controllerUrl: ctrl.url, controllerSecret: 'ctrl-sec',
+                    muxPort: 18893, muxPassword: 'mux-pw', browserPort: 18894, terminalPort: 18895,
+                },
+            });
+            await delayed.initialize();
+            assert.equal(delayed.getStatus().vaultState, 'locked');
+            assert.equal(await delayed.ensureCoreRunning(), false, 'locked vault must not start Mihomo with 0 nodes');
+            assert.equal(delayed.getStatus().coreState, 'stopped');
+            available = true;
+            await Promise.all([delayed.retryLockedVault(), delayed.retryLockedVault()]);
+            assert.equal(delayed.getStatus().vaultState, 'unlocked');
+            assert.equal(delayed.getStatus().nodes.length, 2);
+            assert.equal(await delayed.ensureCoreRunning(), true);
+            assert.equal(delayed.getStatus().coreState, 'running');
+            assert.deepEqual(await fs.readFile(path.join(dir, 'proxy', 'subscriptions.enc')), vaultBefore);
+            await delayed.shutdown();
+            netCfg = { ...netCfg, proxyMode: 'off' };
+        } finally {
+            await ctrl.close();
+        }
+
         // Memory-only fallback when no keyring is available (nothing written to subscriptions.enc)
         const memDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-proxy-mem-'));
         try {
@@ -1393,14 +1424,26 @@ if (args.includes('--archived')) {
     assert.equal(process.env.OPENCODE_DISABLE_PROJECT_CONFIG, 'true');
     fs.appendFileSync(${JSON.stringify(probeLog)}, user + '\\n');
     if (user.startsWith('n-')) {
+        emit({ type: 'text', part: { text: 'OK' } });
         emit({ type: 'retry', error: { name: 'FreeUsageLimitError', data: { statusCode: 429 } } });
         setTimeout(() => process.exit(1), 60_000);
+    } else if (user === 'opencode-formatted') {
+        emit({ type: 'text', part: { text: '**Okay.**' } });
+    } else if (user === 'opencode-warn-quota') {
+        console.error('harmless startup warning');
+        emit({ type: 'text', part: { text: 'FreeUsageLimitError HTTP 429' } });
+    } else if (user === 'opencode-ok-proxy-stderr') {
+        console.error('INFO: using proxy http://127.0.0.1:18899');
+        emit({ type: 'text', part: { text: 'OK' } });
     } else if (user === 'opencode' || (user === 'direct' && sawQuota)) {
         emit({ type: 'text', part: { text: 'OK' } });
     } else {
         // A successful CLI exit without any model output cannot confirm the route.
         emit({ type: 'step_start' });
     }
+} else if (args.at(-1).includes('Follow up on the same pin')) {
+    assert.ok(args.at(-1).includes('Pinned quota'));
+    emit({ type: 'text', part: { text: 'Reply through the active exit' } });
 } else if (args.at(-1).includes('Pinned quota')) {
     assert.ok(user.startsWith('n-'));
     emit({ type: 'error', error: { name: 'FreeUsageLimitError', data: { statusCode: 429 } } });
@@ -1456,6 +1499,19 @@ if (args.includes('--archived')) {
             customBinaryPath: binary, proxyUrl: mgr.getMuxProxyUrl('opencode')!, model, signal: new AbortController().signal,
         });
         assert.equal(healthy.ok, true);
+        const formattedHealthy = await probeOpenCodeCliModel({
+            customBinaryPath: binary, proxyUrl: mgr.getMuxProxyUrl('opencode-formatted')!, model, signal: new AbortController().signal,
+        });
+        assert.equal(formattedHealthy.ok, true, 'formatted OK/Okay probe reply must count as healthy');
+        const warnWithQuota = await probeOpenCodeCliModel({
+            customBinaryPath: binary, proxyUrl: mgr.getMuxProxyUrl('opencode-warn-quota')!, model, signal: new AbortController().signal,
+        });
+        assert.equal(warnWithQuota.ok, false);
+        assert.equal(warnWithQuota.kind, 'rate_limited', 'stderr warnings must not mask stdout quota classification');
+        const okWithProxyStderr = await probeOpenCodeCliModel({
+            customBinaryPath: binary, proxyUrl: mgr.getMuxProxyUrl('opencode-ok-proxy-stderr')!, model, signal: new AbortController().signal,
+        });
+        assert.equal(okWithProxyStderr.ok, true, 'benign proxy notice on stderr must not fail an OK probe');
         setMihomoManager(mgr);
         applyNetworkConfig(netCfg);
         const threads = new Threads(appData, undefined, undefined, undefined, undefined, async () => ({
@@ -2093,5 +2149,119 @@ test('headless download selection starts the built-in core before probing or res
     } finally {
         setMihomoManager(null);
         applyNetworkConfig(defaultNetworkConfig);
+    }
+});
+
+test('OpenCode Smart regressions: locked-vault race, per-probe timeout classification, and manual preemption of auto hunt', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-oc-smart-reg-'));
+    const ctrl = await startMockMihomoController();
+    let netCfg: NetworkConfig = {
+        ...defaultNetworkConfig,
+        proxyMode: 'builtin',
+        builtin: { ...defaultBuiltinProxyConfig, opencodeSmartRotation: true },
+    };
+    try {
+        // 1. Concurrent ensureCoreRunning() waits for initialize() and fails closed if the vault is locked.
+        const lockedDir = path.join(tmp, 'locked');
+        const seedKeyring = makeMockKeyring();
+        const seedMgr = new MihomoManager({
+            dataDir: lockedDir,
+            keyring: seedKeyring,
+            emitEvent: () => undefined,
+            getNetworkConfig: () => ({ ...netCfg, proxyMode: 'off' }),
+            saveBuiltinConfig: async () => undefined,
+            getSystemProxy: async () => null,
+        });
+        await seedMgr.addSubscription({ name: 'Seed', source: SAMPLE_TWO_NODES });
+        await seedMgr.shutdown();
+
+        const slowLockedKeyring: ProxyKeyringAdapter = {
+            seal: async () => 'sealed-unused',
+            unseal: async () => {
+                await new Promise((r) => setTimeout(r, 30));
+                return undefined;
+            },
+        };
+        const lockedMgr = new MihomoManager({
+            dataDir: lockedDir,
+            keyring: slowLockedKeyring,
+            emitEvent: () => undefined,
+            getNetworkConfig: () => netCfg,
+            saveBuiltinConfig: async (builtin) => { netCfg = { ...netCfg, builtin }; },
+            getSystemProxy: async () => null,
+            mockEndpoints: {
+                controllerUrl: ctrl.url, controllerSecret: 'sec',
+                muxPort: 18940, muxPassword: 'pw', browserPort: 18941, terminalPort: 18942,
+            },
+        });
+        const [, startA, startB] = await Promise.all([
+            lockedMgr.initialize(),
+            lockedMgr.ensureCoreRunning(),
+            lockedMgr.ensureCoreRunning(),
+        ]);
+        assert.equal(startA, false);
+        assert.equal(startB, false);
+        assert.equal(lockedMgr.getStatus().vaultState, 'locked');
+        assert.equal(lockedMgr.getStatus().coreState, 'stopped');
+        await lockedMgr.shutdown();
+
+        // 2. Manual OpenCode hunt preempts an active automatic hunt instead of joining it,
+        //    and runNodeTests supports DIRECT + preserves per-probe dead timeout classification.
+        const huntDir = path.join(tmp, 'hunt');
+        const autoProbeStarted = Promise.withResolvers<void>();
+        let mode: 'auto-stall' | 'manual-win' | 'test-timeout' = 'auto-stall';
+        const mgr = new MihomoManager({
+            dataDir: huntDir,
+            keyring: makeMockKeyring(),
+            emitEvent: () => undefined,
+            getNetworkConfig: () => netCfg,
+            saveBuiltinConfig: async (builtin) => { netCfg = { ...netCfg, builtin }; },
+            getSystemProxy: async () => null,
+            mockEndpoints: {
+                controllerUrl: ctrl.url, controllerSecret: 'sec',
+                muxPort: 18943, muxPassword: 'pw', browserPort: 18944, terminalPort: 18945,
+            },
+            probeOpenCodeCli: async ({ proxyUrl, signal }) => {
+                const user = new URL(proxyUrl).username;
+                if (mode === 'auto-stall') {
+                    autoProbeStarted.resolve();
+                    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+                    return { ok: false, detail: 'aborted' };
+                }
+                if (mode === 'test-timeout') {
+                    return { ok: false, kind: 'dead', detail: 'Timed out after 25s' };
+                }
+                return user === 'direct' ? { ok: true, latencyMs: 55 } : { ok: false, kind: 'rate_limited' };
+            },
+        });
+        await mgr.addSubscription({ name: 'Two', source: SAMPLE_TWO_NODES });
+        await mgr.ensureCoreRunning();
+
+        const autoHunt = mgr.huntWorkingNode({
+            target: 'opencode', reason: 'opencode_limit', model: 'opencode/big-pickle', useOpenCodeCli: true, wallClockMs: 10_000,
+        });
+        await autoProbeStarted.promise;
+        mode = 'manual-win';
+        const manualHunt = await mgr.huntWorkingNode({
+            target: 'opencode', reason: 'manual', model: 'opencode/big-pickle', useOpenCodeCli: true, wallClockMs: 5_000,
+        });
+        const autoOutcome = await autoHunt;
+        assert.equal(autoOutcome.reason, 'aborted', 'manual hunt must preempt running automatic hunt');
+        assert.equal(manualHunt.found, true);
+        assert.equal(manualHunt.nodeId, 'DIRECT');
+
+        // 3. Explicit nodeIds=['DIRECT'] tests DIRECT and preserves dead classification from probeOpenCodeCli.
+        mode = 'test-timeout';
+        await mgr.testNodes({
+            target: 'opencode',
+            model: 'opencode/big-pickle',
+            useOpenCodeCli: true,
+            nodeIds: ['DIRECT'],
+        });
+        assert.equal(mgr.getOpenCodeNodeState('DIRECT', 'cli:big-pickle').status, 'dead');
+        await mgr.shutdown();
+    } finally {
+        await ctrl.close();
+        await fs.rm(tmp, { recursive: true, force: true });
     }
 });

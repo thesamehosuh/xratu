@@ -1,12 +1,12 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, watch } from 'node:fs';
+import { watch } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { localRuntimeHealthUrl, discoverRuntimeState } from '../../packages/sdk/src/index';
 import type { ExternalApiConfig } from '../shared/api-contracts';
-import { captureIdentity, processIdentityStatus, type ProcessIdentity } from '../../packages/engine/src/tooling/processIdentity';
+import { captureIdentity, captureIdentityAsync, processIdentityStatus, type ProcessIdentity } from '../../packages/engine/src/tooling/processIdentity';
 import { killTree, snapshotTree } from '../../packages/engine/src/tooling/processTree';
 
 const runtimeSchema = z.strictObject({
@@ -15,24 +15,61 @@ const runtimeSchema = z.strictObject({
     cwd: z.string().refine(path.isAbsolute).optional(),
 });
 
+function decodeSystemdEnvValue(raw: string): string {
+    if (raw.startsWith("$'") && raw.endsWith("'") && raw.length >= 3) {
+        const inner = raw.slice(2, -1);
+        return inner.replace(/\\(?:([abefnrtv\\'"?])|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([0-7]{1,3}))/g,
+            (_m, esc?: string, hex?: string, u4?: string, u8?: string, oct?: string) => {
+                if (esc) {
+                    const map: Record<string, string> = {
+                        a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+                        '\\': '\\', "'": "'", '"': '"', '?': '?',
+                    };
+                    return map[esc] ?? esc;
+                }
+                const cp = parseInt(hex ?? u4 ?? u8 ?? oct!, oct ? 8 : 16);
+                return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+            });
+    }
+    if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+        return raw.slice(1, -1).replace(/\\(["\\$`])/g, '$1');
+    }
+    return raw;
+}
+
 /** Use Xratu's native keyring broker for a saved proxy vault; no secrets leave Xratu. */
-export async function serveWithDesktopRuntime(dataDir: string, config: Partial<ExternalApiConfig>, json: boolean): Promise<boolean> {
-    if (!existsSync(path.join(dataDir, 'proxy', 'subscriptions.enc'))) return false;
-    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+export async function serveWithDesktopRuntime(dataDir: string, config: Partial<ExternalApiConfig>, json: boolean, defaultLocale?: string): Promise<boolean> {
+    // A gateway started before graphical login may not inherit the user's display or D-Bus session.
+    // Reuse the native API-only host so opening Desktop attaches to the same service.
+    const env = { ...process.env };
+    if (process.platform === 'linux' && ((!env.DISPLAY && !env.WAYLAND_DISPLAY) || !env.DBUS_SESSION_BUS_ADDRESS || !env.XDG_RUNTIME_DIR)) {
+        try {
+            const session = execFileSync('/usr/bin/systemctl', ['--user', 'show-environment'], { encoding: 'utf8', timeout: 2000 });
+            for (const line of session.split('\n')) {
+                const match = /^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_CURRENT_DESKTOP|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=(.+)$/.exec(line);
+                if (match && !env[match[1]]) env[match[1]] = decodeSystemdEnvValue(match[2]);
+            }
+        } catch { /* No graphical user session. */ }
+    }
     let runtime: z.infer<typeof runtimeSchema>;
     try { runtime = runtimeSchema.parse(JSON.parse(await readFile(path.join(__dirname, 'desktop-runtime.json'), 'utf8'))); }
     catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
         throw new Error('Invalid Xratu desktop-runtime.json; reinstall the Xratu CLI.');
     }
-    const env = { ...process.env };
-    delete env.ELECTRON_RUN_AS_NODE;
+    for (const key of Object.keys(env)) {
+        if (key.toLowerCase() === 'electron_run_as_node') delete env[key];
+    }
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
-    const child = spawn(runtime.command, [...runtime.args, '--api-only', `--user-data-dir=${dataDir}`, `--api-config=${JSON.stringify(config)}`], {
+    const displayArgs = process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY
+        ? ['--ozone-platform=headless', '--disable-gpu'] : [];
+    const localeArgs = defaultLocale ? [`--locale=${defaultLocale}`] : [];
+    const child = spawn(runtime.command, [...runtime.args, ...displayArgs, ...localeArgs, '--api-only', `--user-data-dir=${dataDir}`, `--api-config=${JSON.stringify(config)}`], {
         env, cwd: runtime.cwd, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
     });
     const exited = once(child, 'exit');
-    const launcherIdentity = captureIdentity(child.pid);
+    let launcherIdentity: ProcessIdentity | null = null;
+    captureIdentityAsync(child.pid, identity => { launcherIdentity = identity; });
     let nativeIdentity: ProcessIdentity | null = null;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     let stoppingTree: ProcessIdentity[] = [];
@@ -76,7 +113,7 @@ export async function serveWithDesktopRuntime(dataDir: string, config: Partial<E
                 } catch { /* wait for the next runtime publication */ }
             };
             watcher = watch(dataDir, () => { void check().catch(reject); });
-            timer = setTimeout(() => reject(new Error('Xratu native API service did not become ready. Check the Desktop/keyring session.')), 17000);
+            timer = setTimeout(() => reject(new Error('Xratu native API service did not become ready. Check the Desktop/keyring session.')), 30000);
             child.once('error', reject);
             void exited.then(([code]) => { if (code !== 0) reject(new Error(`Xratu native API service exited (${code}).`)); }, reject);
             void check().catch(reject);

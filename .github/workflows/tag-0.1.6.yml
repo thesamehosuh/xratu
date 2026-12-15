@@ -1,4 +1,4 @@
-name: Tag Xratu 0.1.5
+name: Tag Xratu 0.1.6
 
 on:
   pull_request:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   tag:
-    if: github.event.pull_request.number == 18 && github.event.pull_request.merged == true
+    if: github.event.pull_request.number == 20 && github.event.pull_request.merged == true
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -20,13 +20,13 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
       - name: Validate the merged version
-        run: node scripts/bump-version.mjs --check --tag v0.1.5
+        run: node scripts/bump-version.mjs --check --tag v0.1.6
       - name: Tag the merge commit and start the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=v0.1.5
+          tag=v0.1.6
           ref="refs/tags/$tag"
           existing=$(git ls-remote origin "$ref" "$ref^{}" | awk '/\^\{\}$/ { peeled=$1; next } { raw=$1 } END { print peeled ? peeled : raw }')
           if [[ -z "$existing" ]]; then

@@ -45,7 +45,7 @@ import {
     type ExternalApiConfig,
     type ExternalApiStatus,
 } from '../shared/api-contracts';
-import { acquireProfileLock, type ProfileLockHandle } from './external-api-auth';
+import { acquireProfileLock, ProfileAlreadyOwnedError, type ProfileLockHandle } from './external-api-auth';
 import { ExternalApiServer } from './external-api-server';
 import { canonicalFolder, ProjectStore } from './project-store';
 import { listProjectDirectory, readProjectFilePreview } from './browse-project-folders';
@@ -472,32 +472,6 @@ const sessionKeys = new Map<string, { endpoint: string; key: string }>();
 let shuttingDown = false;
 
 let profileLock: ProfileLockHandle | undefined;
-const profileLockInitialized = acquireProfileLock(boot[0], options.headless ? 'headless' : 'desktop')
-    .then((lock) => {
-        profileLock = lock;
-        if (!shuttingDown) {
-            schedulerManager.start();
-        }
-    });
-
-const localeInitialized = profileLockInitialized
-    .then(() => store.getLocale())
-    .then((savedLocale) => {
-        currentLocale = savedLocale;
-        threads.setLocale(savedLocale);
-    })
-    .catch(() => undefined);
-
-const networkInitialized = profileLockInitialized
-    .then(() => store.getNetworkConfig())
-    .then(async (config) => {
-        if (shuttingDown) return;
-        applyNetworkConfig(config);
-        await getSystemProxy(true);
-        await mihomoManager.initialize();
-    })
-    .catch(() => undefined);
-
 const externalApiServer = new ExternalApiServer(
     {
         dataDir: boot[0],
@@ -521,16 +495,55 @@ const externalApiServer = new ExternalApiServer(
     },
 );
 
-const externalApiInitialized = profileLockInitialized
-    .then(() => store.getExternalApiConfig())
-    .then(async (savedConfig) => {
-        if (shuttingDown) return;
-        const effective: ExternalApiConfig = {
-            ...savedConfig,
-            ...(options.externalApiOverride ?? {}),
-        };
-        await externalApiServer.configure(effective);
-    });
+function initializeProfile() {
+    const profileLockInitialized = acquireProfileLock(boot[0], options.headless ? 'headless' : 'desktop')
+        .then((lock) => {
+            profileLock = lock;
+            if (!shuttingDown) {
+                schedulerManager.start();
+            }
+        });
+
+    const localeInitialized = profileLockInitialized
+        .then(() => store.getLocale())
+        .then((savedLocale) => {
+            currentLocale = savedLocale;
+            threads.setLocale(savedLocale);
+        })
+        .catch(() => undefined);
+
+    const networkInitialized = profileLockInitialized
+        .then(() => store.getNetworkConfig())
+        .then(async (config) => {
+            if (shuttingDown) return;
+            applyNetworkConfig(config);
+            await getSystemProxy(true);
+            await mihomoManager.initialize();
+        })
+        .catch(() => undefined);
+
+    const externalApiInitialized = profileLockInitialized
+        .then(() => store.getExternalApiConfig())
+        .then(async (savedConfig) => {
+            if (shuttingDown) return;
+            const effective: ExternalApiConfig = {
+                ...savedConfig,
+                ...(options.externalApiOverride ?? {}),
+            };
+            await externalApiServer.configure(effective);
+        });
+
+    return Promise.all([profileLockInitialized, localeInitialized, networkInitialized, externalApiInitialized]);
+}
+
+// Keep startup failures observable by ready(), even before the first IPC request.
+let retryProfile = false;
+let startup = startProfile();
+function startProfile() {
+    const attempt = initializeProfile();
+    void attempt.catch(() => { retryProfile = !profileLock; });
+    return attempt;
+}
 
 async function keyring(command: KeyringBrokerCommand): Promise<CredentialReply | undefined> {
     if (options.keyring) {
@@ -659,6 +672,7 @@ function retainedWorktreeError(created: { worktreePath: string; setupOutput?: st
 async function handleInner(command: Command, external?: ExternalCallContext, signal?: AbortSignal): Promise<Reply> {
     if (command.type === 'shutdown') {
         shuttingDown = true;
+        await startup.catch(() => undefined);
         const ownsProfile = Boolean(profileLock);
         schedulerManager.shutdown();
         prManager.shutdown();
@@ -676,10 +690,18 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         profileLock = undefined;
         return store.handle({ type: 'read' });
     }
-    await profileLockInitialized;
-    await localeInitialized;
-    await networkInitialized;
-    await externalApiInitialized;
+    if (!shuttingDown && retryProfile && command.type === 'read' && !external) {
+        retryProfile = false;
+        startup = startProfile();
+    }
+    try {
+        await startup;
+    } catch (error) {
+        if (error instanceof ProfileAlreadyOwnedError) {
+            return { status: 'error', code: error.ownerHost === 'headless' ? 'backgroundProfileBusy' : 'desktopProfileBusy' };
+        }
+        throw error;
+    }
     if (shuttingDown) return { status: 'error', code: 'serviceUnavailable' };
 
     // -- External API & MCP Server --
@@ -950,7 +972,7 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
 
     // ── Built-in Managed Mihomo Proxy Engine ───────────────────────────────
     if (command.type === 'proxyGetStatus') {
-        await mihomoManager.initialize();
+        await mihomoManager.retryLockedVault();
         return { status: 'proxyStatus', proxy: mihomoManager.getStatus() };
     }
     if (command.type === 'proxyAddSubscription') {
@@ -1051,9 +1073,10 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
                 : await threads.inheritedThreadRoute(proj, command.sessionId, id => store.resolveConnectionForProject(proj.id, id))
             : command.route;
         if (effectiveRoute !== 'direct' && getActiveNetworkConfig().proxyMode === 'builtin') {
+            await mihomoManager.retryLockedVault();
             const proxy = mihomoManager.getStatus();
             if (proxy.vaultState === 'locked' || proxy.vaultState === 'error') {
-                return { status: 'error', code: 'invalidRequest', detail: 'Saved proxy subscriptions cannot be unlocked in this server. Use the Desktop keyring-backed API service.' };
+                return { status: 'error', code: 'invalidRequest', detail: 'Saved proxy subscriptions are locked. Retry when the host OS keyring is available.' };
             }
             if (!await mihomoManager.ensureCoreRunning()) {
                 return { status: 'error', code: 'serviceUnavailable', detail: mihomoManager.getStatus().coreError ?? 'The built-in proxy core could not start.' };
@@ -2285,11 +2308,11 @@ return {
     subscribeEvents,
     getCurrentEventSeq: () => eventSeq,
     getExternalApiStatus: async () => {
-        await externalApiInitialized;
+        await startup;
         return externalApiServer.getStatus();
     },
     ready: async () => {
-        await Promise.all([profileLockInitialized, localeInitialized, networkInitialized, externalApiInitialized]);
+        await startup;
     },
     shutdown: async () => {
         if (!shuttingDown) {

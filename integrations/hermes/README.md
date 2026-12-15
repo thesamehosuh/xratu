@@ -173,8 +173,10 @@ Only safe node metadata crosses into Hermes. Subscription links, credentials and
 proxy execution remain in Xratu. Updated Xratu installs register the Desktop
 runtime for `xratu serve`: saved proxy vaults use a windowless API service with
 Desktop's existing OS-keyring broker. The proxy core starts on demand. A plain
-Node host (`xratu serve --no-keyring`, or a host without a desktop session)
-reports a locked vault if it cannot decrypt saved nodes. An unavailable vault
+Node host (`xratu serve --no-keyring` or a CLI without a registered native runtime)
+cannot decrypt saved nodes. On Linux, a gateway without a display inherits the
+user session display when available or uses the windowless Electron backend.
+If the OS keyring was unavailable at startup, the next `/proxy` retries it. An unavailable vault
 cannot be overwritten by a new headless subscription import.
 
 For source development, run `npm ci && npm run build` at the Xratu repository root.

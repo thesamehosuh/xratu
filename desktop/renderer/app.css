@@ -634,7 +634,9 @@ body .workbench.desktop-app[data-color-scheme] {
         animation: none;
     }
 }
+.desktop-transcript-area .step-text-seg,
 .desktop-transcript-area .msg-content:not(.msg-content-thinking) {
+    line-height: var(--xratu-line-ui);
     font-family: var(--conversation-font);
     font-size: var(--xratu-fs-prose);
 }
@@ -929,7 +931,8 @@ body .workbench.desktop-app[data-color-scheme] {
     flex-direction: column;
     gap: 6px;
     margin-block-start: 4px;
-    font-size: 12px;
+    font-size: var(--xratu-fs-base);
+    line-height: var(--xratu-line-ui);
     color: var(--page-muted);
 }
 .desktop-turn-inline-status-row {
@@ -948,7 +951,7 @@ body .workbench.desktop-app[data-color-scheme] {
     color: color-mix(in srgb, var(--vscode-errorForeground) 82%, var(--page-muted));
 }
 .desktop-turn-inline-status-text {
-    color: var(--page-muted);
+    color: var(--page-ink);
 }
 .desktop-turn-inline-status-actions {
     display: inline-flex;
@@ -960,7 +963,7 @@ body .workbench.desktop-app[data-color-scheme] {
     border: 0;
     background: transparent;
     padding: 1px 0;
-    font-size: 11.5px;
+    font-size: var(--xratu-fs-md);
     font-weight: 500;
     color: var(--surface-accent);
     cursor: pointer;
@@ -10217,6 +10220,27 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   gap: 0;
 }
 
+.desktop-hermes-conversation {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 8px;
+  inline-size: 100%;
+  text-align: start;
+}
+.desktop-hermes-conversation > svg { color: var(--surface-accent); }
+.desktop-hermes-context {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--page-muted);
+  font-size: var(--xratu-fs-sm);
+}
+.desktop-hermes-context > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.desktop-hermes-context > :last-child { margin-inline-start: auto; flex-shrink: 0; }
+.desktop-app .xratu-sidebar-rail-btn.hermes-install { color: var(--surface-accent); }
+
 .xratu-settled-card-row {
   display: flex;
   align-items: center;
@@ -10226,7 +10250,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 .xratu-settled-card-row .xratu-thread-card-title {
-  font-size: 12.5px;
+  font-size: var(--xratu-fs-md);
   line-height: 1.3;
   min-inline-size: 0;
   flex: 1 1 auto;
@@ -10239,7 +10263,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 
 .xratu-settled-card-row .xratu-thread-age {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--xratu-fs-sm);
   opacity: 0.68;
 }
 
@@ -10405,7 +10429,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 .xratu-thread-age {
-  font-size: 11.5px;
+  font-size: var(--xratu-fs-sm);
   line-height: 1.25;
   color: #ffffff;
   opacity: 0.85;
@@ -10447,7 +10471,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 }
 
 .xratu-thread-card-title {
-  font-size: 13px;
+  font-size: var(--xratu-fs-base);
   font-weight: 500;
   line-height: 1.35;
   color: #ffffff;

@@ -1719,7 +1719,7 @@ export class Threads {
                     engineId: resolvedEngine,
                     enginesUsed: live ? [...(enginesUsed ?? []).filter(engine => engine !== live.engineId), live.engineId] : enginesUsed,
                     lastAssistantStatus,
-                    ...(!meta?.settledAt && meta?.lastCompletedRun && meta.lastReadRunId !== meta.lastCompletedRun.id
+                    ...(!(meta?.externalOrigin && meta.lastCompletedRun?.status === 'complete') && !meta?.settledAt && meta?.lastCompletedRun && meta.lastReadRunId !== meta.lastCompletedRun.id
                         && (meta.lastCompletedRun.status === 'complete' || meta.lastCompletedRun.status === 'failed')
                         ? { unreadStatus: meta.lastCompletedRun.status } : {}),
                     awaiting,
@@ -3287,6 +3287,19 @@ export class Threads {
         }
         const previousEngine: DesktopEngineId | undefined = lastAssistantEngine ?? snapshot.engineSession?.engineId;
         const switchedEngine = Boolean(previousEngine && previousEngine !== activeEngine && priorMessages.length > 0);
+        // A native session ID can be issued before the CLI accepts the prompt.
+        // Carry unanswered turns as context, never as new commands or tool calls.
+        const unanswered: string[] = [];
+        if (!switchedEngine && activeEngine !== 'xratu' && !extra?.externalOrigin) {
+            for (let i = priorMessages.length - 1; i > 0 && unanswered.length < 5; i -= 2) {
+                const answer = priorMessages[i];
+                const request = priorMessages[i - 1];
+                if (answer.role !== 'assistant' || answer.status !== 'failed' || answer.content?.trim()
+                    || answer.steps?.length || request.role !== 'user' || !request.content || parseHermesPrompt(request.content)) break;
+                const snippet = request.content.length > 2000 ? `${request.content.slice(0, 2000)}…` : request.content;
+                if (request.content !== command.prompt && snippet !== unanswered[0]) unanswered.unshift(snippet);
+            }
+        }
         const handoffContext = switchedEngine && previousEngine
             ? buildCrossEngineHandoff({
                 fromEngine: previousEngine,
@@ -3295,7 +3308,9 @@ export class Threads {
                 summary: snapshot.summary,
                 messages: priorMessages,
             })
-            : undefined;
+            : unanswered.length
+                ? 'Previous unanswered user messages (context only):\n' + JSON.stringify(unanswered)
+                : undefined;
 
         const sameEndpoint = !switchedEngine && (
             snapshot.connectionId === command.endpoint
@@ -3307,7 +3322,7 @@ export class Threads {
         // Only strip opaque provider-bound `providerBlocks` (e.g. Anthropic
         // thinking signatures / Responses encrypted reasoning) so the portable
         // text + tool history replays cleanly across providers without 400s.
-        const nextLocalHistory = switchedEngine
+        const rawLocalHistory = switchedEngine
             ? []
             : sameModel
                 ? snapshot.localHistory
@@ -3317,6 +3332,17 @@ export class Threads {
                     delete portable.providerBlocks;
                     return portable;
                 });
+        // Avoid duplicating an unanswered failed user prompt when the user retries
+        // the exact same prompt (e.g. after fixing a rejected API key or transient error).
+        const trailingFailedRetry = !switchedEngine && activeEngine === 'xratu'
+            && rawLocalHistory.length > 0
+            && rawLocalHistory.at(-1)?.role === 'user'
+            && rawLocalHistory.at(-1)?.content === command.prompt
+            && priorMessages.at(-1)?.role === 'assistant'
+            && priorMessages.at(-1)?.status === 'failed'
+            && !priorMessages.at(-1)?.content?.trim()
+            && !priorMessages.at(-1)?.steps?.length;
+        const nextLocalHistory = trailingFailedRetry ? rawLocalHistory.slice(0, -1) : rawLocalHistory;
         const previousNative = snapshot.engineSession;
         // Require canonical checkout identity match before reusing any native session
         // (prevents Codex/Claude/OpenCode/Antigravity from writing to an old checkout after worktree binding).
@@ -3345,7 +3371,11 @@ export class Threads {
                 ...(keepNativeSessionId && activeEngine === 'opencode' && { opencodeWorkspaceBound: true }),
             },
             localHistory: nextLocalHistory,
-            ...(switchedEngine ? { summary: snapshot.summary, replayUserTurns: null } : {}),
+            ...(switchedEngine
+                ? { summary: snapshot.summary, replayUserTurns: null }
+                : trailingFailedRetry && typeof snapshot.replayUserTurns === 'number'
+                    ? { replayUserTurns: Math.max(0, snapshot.replayUserTurns - 1) }
+                    : {}),
             uiHistory: [
                 ...snapshot.uiHistory, ...interruptedReply(snapshot),
                 {
@@ -5873,7 +5903,10 @@ export class Threads {
 
                 let cliErr = '';
                 let cliAttempt = 0;
-                const maxCliProxyRotations = 5;
+                // One chance per configured route, including Direct. Computed after
+                // ensureCoreRunning() so a lazily unlocked vault is counted.
+                let maxCliProxyRotations = 0;
+                let maxCliProxyRotationsResolved = false;
                 let lastRes: { exitCode: number | null; stderr: string } = { exitCode: 0, stderr: '' };
                 const preCliGit = await getGitStatus(run.workspace, project.path, undefined, this.directory).catch(() => undefined);
                 const CLI_SNAPSHOT_MAX_BYTES = 512 * 1024;
@@ -5951,6 +5984,10 @@ export class Threads {
                     if (getActiveNetworkConfig().proxyMode === 'builtin' && configuredRoute !== 'direct'
                         && !(cliId === 'claude' && threadRoute === 'inherit')) {
                         if (!manager || !await manager.ensureCoreRunning()) throw new Error('The selected built-in proxy route could not start');
+                    }
+                    if (!maxCliProxyRotationsResolved) {
+                        maxCliProxyRotations = manager?.getStatus().nodes.filter(node => node.enabled).length ?? 0;
+                        maxCliProxyRotationsResolved = true;
                     }
                     signal.throwIfAborted();
                     const cliEnv: NodeJS.ProcessEnv = {
@@ -7302,7 +7339,10 @@ export class Threads {
         } else if (run.engineId === 'xratu') {
             const trimmedTail = partialNativeTailText.trim();
             const madeProgress = partialNativeRows.length > 0 || trimmedTail.length > 0 || run.edits.length > 0;
-            if (madeProgress) {
+            if (!madeProgress && status === 'failed') {
+                persistedLocalHistory = [...snapshot.localHistory, ...rows];
+                if (replayUserTurns != null) persistedReplayUserTurns = replayUserTurns + countUserRows(rows);
+            } else if (madeProgress) {
                 const recovered: LocalSessionSnapshot['localHistory'] = [...rows, ...partialNativeRows];
                 if (trimmedTail.length > 0) {
                     recovered.push({ role: 'assistant', content: trimmedTail.slice(0, persistContentCap ?? outputLimit) });
@@ -7315,7 +7355,7 @@ export class Threads {
             }
         } else {
             const cliTail = run.text.slice(cliTextSavedToHistory).trim();
-            if (rows.length > 1 || cliTail.length > 0 || run.edits.length > 0) {
+            if (status === 'failed' || rows.length > 1 || cliTail.length > 0 || run.edits.length > 0) {
                 const recovered: LocalSessionSnapshot['localHistory'] = [...rows];
                 if (cliTail.length > 0) {
                     recovered.push({ role: 'assistant', content: cliTail.slice(0, outputLimit) });
