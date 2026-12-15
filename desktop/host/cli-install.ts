@@ -139,6 +139,8 @@ export function hermesPluginAction(source: string, home: string): 'install' | 'u
         if (!entryExists(path.join(target, marker))) return 'none';
         const installed = readJson<Manifest>(path.join(target, marker));
         if (!validManifest(installed) || isNewerVersion(installed.version, bundled.version)) return 'none';
+        try { refreshPlugin(path.join(source, kind), target, false, true); }
+        catch { return 'none'; }
         if (action !== 'install' && JSON.stringify(installed.files) !== JSON.stringify(bundled.files)) action = 'update';
     }
     return action;

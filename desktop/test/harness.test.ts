@@ -648,7 +648,7 @@ test('Threads: multi-chunk thinking does not duplicate quadratically, provider s
                 afterStopSent.some((m) => m.role === 'tool' && String(m.content ?? '').includes('secret-token-42')),
                 'stopped turn must preserve completed tool outputs in localHistory for the next turn',
             );
-            for (const prompt of ['remember this failed request', 'now continue']) {
+            for (const prompt of ['remember this failed request', 'remember this failed request', 'now continue']) {
                 const reply = await threads.handle(project, {
                     type: 'startTurn', projectId: project.id, sessionId, runId: randomUUID(),
                     endpoint: endpointB, model: 'model-b', mode: 'full', prompt,
@@ -657,6 +657,8 @@ test('Threads: multi-chunk thinking does not duplicate quadratically, provider s
                 const done = await waitForSnapshot(sessionId, t => !t.run);
                 if (prompt.startsWith('remember')) assert.equal(done.messages.at(-1)?.status, 'failed');
             }
+            // Identical retry of the failed prompt must not duplicate it in the wire messages.
+            assert.equal(seenBodiesB.at(-2)?.at(-1)?.content, 'remember this failed request');
             assert.ok(seenBodiesB.at(-1)?.some(m => m.role === 'user' && String(m.content).includes('remember this failed request')));
         } finally {
             await threads.shutdown();

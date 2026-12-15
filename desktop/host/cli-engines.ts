@@ -1233,9 +1233,10 @@ export async function probeOpenCodeCliModel(opts: {
         });
         if (verdict) return verdict;
         if (timedOutLocally()) return { ok: false, kind: 'dead', latencyMs: Date.now() - start };
-        const failure = classify([result.stderr, output].filter(Boolean).join('\n'));
-        return !signal.aborted && result.exitCode === 0 && !failure.kind && /^[*_`"'\s]*ok(?:ay)?[.!]*[*_`"'\s]*$/i.test(output.trim())
-            ? { ok: true, latencyMs: Date.now() - start } : failure;
+        if (!signal.aborted && result.exitCode === 0 && /^[*_`"'\s]*ok(?:ay)?[.!]*[*_`"'\s]*$/i.test(output.trim())) {
+            return { ok: true, latencyMs: Date.now() - start };
+        }
+        return classify([result.stderr, output].filter(Boolean).join('\n'));
     } catch {
         if (verdict) return verdict;
         return timedOutLocally() ? { ok: false, kind: 'dead', latencyMs: Date.now() - start } : { ok: false };

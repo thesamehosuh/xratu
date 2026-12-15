@@ -3322,7 +3322,7 @@ export class Threads {
         // Only strip opaque provider-bound `providerBlocks` (e.g. Anthropic
         // thinking signatures / Responses encrypted reasoning) so the portable
         // text + tool history replays cleanly across providers without 400s.
-        const nextLocalHistory = switchedEngine
+        const rawLocalHistory = switchedEngine
             ? []
             : sameModel
                 ? snapshot.localHistory
@@ -3332,6 +3332,17 @@ export class Threads {
                     delete portable.providerBlocks;
                     return portable;
                 });
+        // Avoid duplicating an unanswered failed user prompt when the user retries
+        // the exact same prompt (e.g. after fixing a rejected API key or transient error).
+        const trailingFailedRetry = !switchedEngine && activeEngine === 'xratu'
+            && rawLocalHistory.length > 0
+            && rawLocalHistory.at(-1)?.role === 'user'
+            && rawLocalHistory.at(-1)?.content === command.prompt
+            && priorMessages.at(-1)?.role === 'assistant'
+            && priorMessages.at(-1)?.status === 'failed'
+            && !priorMessages.at(-1)?.content?.trim()
+            && !priorMessages.at(-1)?.steps?.length;
+        const nextLocalHistory = trailingFailedRetry ? rawLocalHistory.slice(0, -1) : rawLocalHistory;
         const previousNative = snapshot.engineSession;
         // Require canonical checkout identity match before reusing any native session
         // (prevents Codex/Claude/OpenCode/Antigravity from writing to an old checkout after worktree binding).

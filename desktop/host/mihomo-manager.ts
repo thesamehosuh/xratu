@@ -369,6 +369,8 @@ export class MihomoManager {
     private autoUpdateTimer: NodeJS.Timeout | undefined;
     private uplinkWatchTimer: NodeJS.Timeout | undefined;
     private activeHunt: Promise<HuntOutcome> | null = null;
+    private activeHuntReason: HuntReason | null = null;
+    private activeHuntTarget: 'opencode' | 'geo' | 'general' | null = null;
     private routeRevision = 0;
     private openCodeHuntAbort?: AbortController;
 
@@ -423,7 +425,7 @@ export class MihomoManager {
 
         if (this.opts.autoStart !== false && !['locked', 'error'].includes(this.vaultState)
             && this.opts.getNetworkConfig().proxyMode === 'builtin' && !this.opts.getNetworkConfig().offline) {
-            await this.ensureCoreRunning().catch(() => undefined);
+            await this.ensureCoreRunningInternal().catch(() => undefined);
         }
         this.scheduleAutoRefresh();
         this.emitStatus();
@@ -900,15 +902,22 @@ export class MihomoManager {
         if (netCfg.offline || netCfg.proxyMode !== 'builtin') {
             return false;
         }
-        if (!this.initialized && !this.initPromise) {
-            await this.initialize();
-        }
-        if (this.initialized && this.vaultState === 'locked') {
+        await this.initialize();
+        if (this.vaultState === 'locked') {
             await this.retryLockedVault();
         }
         if (this.vaultState === 'locked' || this.vaultState === 'error') {
             this.coreError = 'Saved proxy subscriptions are locked. Retry when the host OS keyring is available.';
             this.emitStatus();
+            return false;
+        }
+        return this.ensureCoreRunningInternal();
+    }
+
+    private async ensureCoreRunningInternal(): Promise<boolean> {
+        if (this.stopping) return false;
+        const netCfg = this.opts.getNetworkConfig();
+        if (netCfg.offline || netCfg.proxyMode !== 'builtin') {
             return false;
         }
         if (this.isRunning()) {
@@ -1990,8 +1999,8 @@ export class MihomoManager {
 
         const useOpenCodeCli = target === 'opencode' && options?.useOpenCodeCli === true;
         const concurrency = useOpenCodeCli ? 3 : 8;
-        const probeTimeout = useOpenCodeCli ? 25_000 : 10_000;
-        const pool = probeModel && !options?.nodeIds?.length ? [...batch, OPENCODE_DIRECT_CANDIDATE] : batch;
+        const includeDirect = Boolean(probeModel && (!options?.nodeIds?.length || options.nodeIds.includes('DIRECT')));
+        const pool = includeDirect ? [...batch, OPENCODE_DIRECT_CANDIDATE] : batch;
         const probes: { id: string; latencyMs: number | null; ok: boolean }[] = [];
         let next = 0;
         let completed = 0;
@@ -2005,9 +2014,12 @@ export class MihomoManager {
             }
             const key = openCodeReputationKey(probeModel, useOpenCodeCli);
             const probeStartedAt = Date.now();
+            // Pass only caller cancellation so probeOpenCodeThroughNode / probeOpenCodeCliModel
+            // own their per-probe deadline and can classify local timeouts as 'dead'.
+            const callerSignal = options?.signal ?? new AbortController().signal;
             const res = await this.probeOpenCodeThroughNode(node, {
                 endpoint: 'https://opencode.ai/zen/v1', model: probeModel, useOpenCodeCli,
-            }, options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(probeTimeout)]) : AbortSignal.timeout(probeTimeout));
+            }, callerSignal);
             if (options?.signal?.aborted) return;
             const ok = res.ok && this.reputation.markOpenCodeClean(node.id, node.server, res.latencyMs, undefined, key, probeStartedAt);
             probes.push({ id: node.id, latencyMs: res.latencyMs ?? null, ok });
@@ -2212,7 +2224,7 @@ export class MihomoManager {
         /** Whether to update XRATU-OPENCODE or XRATU-DEFAULT group immediately when found. */
         applyToGroup?: boolean;
         wallClockMs?: number;
-    }): Promise<HuntOutcome> {
+    }, enqueuedAt = Date.now()): Promise<HuntOutcome> {
         await this.retryLockedVault();
         if (!this.isRunning()) {
             const started = await this.ensureCoreRunning();
@@ -2223,6 +2235,12 @@ export class MihomoManager {
         const appliesToGroup = input.applyToGroup !== false;
         const revision = this.routeRevision;
         if (this.activeHunt) {
+            // An interactive manual OpenCode hunt preempts a background automatic OpenCode hunt
+            // so the user never stalls behind a long automatic pool scan.
+            if (input.target === 'opencode' && input.reason === 'manual'
+                && this.activeHuntTarget === 'opencode' && this.activeHuntReason !== 'manual') {
+                this.openCodeHuntAbort?.abort();
+            }
             // Different models, threads and probe runtimes must never share a result.
             await new Promise<void>((resolve) => {
                 const finish = () => { input.signal?.removeEventListener('abort', finish); resolve(); };
@@ -2233,11 +2251,13 @@ export class MihomoManager {
             if (input.signal?.aborted || (input.target === 'opencode' && this.routeRevision !== revision)) {
                 return { found: false, tested: 0, total: 0, reason: 'aborted' };
             }
-            return this.huntWorkingNode(input);
+            return this.huntWorkingNode(input, enqueuedAt);
         }
 
         const cancellation = input.target === 'opencode' ? new AbortController() : undefined;
         this.openCodeHuntAbort = cancellation;
+        this.activeHuntReason = input.reason;
+        this.activeHuntTarget = input.target;
         const run = async (): Promise<HuntOutcome> => {
             const nodes = this.allNodes();
             const probeModel = input.target === 'opencode' ? normalizeOpenCodeModelSlug(input.model) : undefined;
@@ -2326,6 +2346,22 @@ export class MihomoManager {
                     excludeNodeId,
                 }).length
                 : 0;
+            const queueElapsedMs = Math.max(0, Date.now() - enqueuedAt);
+            const openCodeMaxBudgetMs = input.reason === 'manual'
+                ? (useOpenCodeCli ? 14 * 60_000 : 270_000)
+                : (useOpenCodeCli ? 4 * 60_000 : 120_000);
+            const baseBudgetMs = input.wallClockMs ?? (input.target === 'opencode'
+                ? Math.min(
+                    openCodeMaxBudgetMs,
+                    Math.max(
+                        input.reason === 'manual' ? 135_000 : 45_000,
+                        Math.ceil(eligibleOpenCodeCount / (useOpenCodeCli ? 3 : 4)) * (useOpenCodeCli ? 30_000 : 12_000),
+                    ),
+                )
+                : 20_000);
+            const remainingBudgetMs = input.wallClockMs !== undefined
+                ? input.wallClockMs
+                : Math.max(3_000, baseBudgetMs - queueElapsedMs);
             const outcome = await runSmartNodeHunt({
                 mode: input.target,
                 reason: input.reason,
@@ -2337,15 +2373,7 @@ export class MihomoManager {
                 failedNodeId: excludeNodeId,
                 failedNodeName: fromNodeName ?? undefined,
                 concurrency: useOpenCodeCli ? 3 : 4,
-                wallClockMs: input.wallClockMs ?? (input.target === 'opencode'
-                    ? Math.min(
-                        useOpenCodeCli ? 14 * 60_000 : 270_000,
-                        Math.max(
-                            input.reason === 'manual' ? 135_000 : 45_000,
-                            Math.ceil(eligibleOpenCodeCount / (useOpenCodeCli ? 3 : 4)) * (useOpenCodeCli ? 30_000 : 12_000),
-                        ),
-                    )
-                    : 20_000),
+                wallClockMs: remainingBudgetMs,
                 signal: cancellation && input.signal ? AbortSignal.any([input.signal, cancellation.signal])
                     : cancellation?.signal ?? input.signal,
                 precheckDelay: (node, sig) => (
@@ -2413,6 +2441,8 @@ export class MihomoManager {
 
         const promise = run().finally(() => {
             this.activeHunt = null;
+            this.activeHuntReason = null;
+            this.activeHuntTarget = null;
             this.openCodeHuntAbort = undefined;
         });
         this.activeHunt = promise;

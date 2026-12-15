@@ -221,6 +221,19 @@ test('Hermes action follows bundled plugin changes and respects Hermes ownership
         assert.equal(hermesPluginAction(source, home), 'none');
         f.bundle('two');
         assert.equal(hermesPluginAction(source, home), 'update');
+        // Locally edited or symlinked managed files cannot be auto-updated, so action must return 'none'.
+        const providerDir = path.join(home, 'plugins/model-providers/xratu');
+        const providerFile = path.join(providerDir, '__init__.py');
+        fs.writeFileSync(providerFile, 'user-edit');
+        assert.equal(hermesPluginAction(source, home), 'none');
+        const outsideDir = path.join(f.dir, 'outside-plugin');
+        fs.mkdirSync(outsideDir);
+        fs.writeFileSync(path.join(outsideDir, '__init__.py'), 'one');
+        fs.writeFileSync(path.join(outsideDir, '.xratu-managed.json'), fs.readFileSync(path.join(providerDir, '.xratu-managed.json')));
+        fs.rmSync(providerDir, { recursive: true });
+        fs.symlinkSync(outsideDir, providerDir, process.platform === 'win32' ? 'junction' : 'dir');
+        assert.equal(hermesPluginAction(source, home), 'none');
+        fs.rmSync(providerDir, { recursive: true });
         fs.mkdirSync(path.join(home, 'plugins/xratu'));
         fs.writeFileSync(path.join(home, 'plugins/xratu/plugin.yaml'), 'managed');
         assert.equal(hermesPluginAction(source, home), 'none');

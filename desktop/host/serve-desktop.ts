@@ -6,7 +6,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { localRuntimeHealthUrl, discoverRuntimeState } from '../../packages/sdk/src/index';
 import type { ExternalApiConfig } from '../shared/api-contracts';
-import { captureIdentity, processIdentityStatus, type ProcessIdentity } from '../../packages/engine/src/tooling/processIdentity';
+import { captureIdentity, captureIdentityAsync, processIdentityStatus, type ProcessIdentity } from '../../packages/engine/src/tooling/processIdentity';
 import { killTree, snapshotTree } from '../../packages/engine/src/tooling/processTree';
 
 const runtimeSchema = z.strictObject({
@@ -16,11 +16,11 @@ const runtimeSchema = z.strictObject({
 });
 
 /** Use Xratu's native keyring broker for a saved proxy vault; no secrets leave Xratu. */
-export async function serveWithDesktopRuntime(dataDir: string, config: Partial<ExternalApiConfig>, json: boolean): Promise<boolean> {
-    // A gateway started before graphical login may not inherit the user's display.
+export async function serveWithDesktopRuntime(dataDir: string, config: Partial<ExternalApiConfig>, json: boolean, defaultLocale?: string): Promise<boolean> {
+    // A gateway started before graphical login may not inherit the user's display or D-Bus session.
     // Reuse the native API-only host so opening Desktop attaches to the same service.
     const env = { ...process.env };
-    if (process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
+    if (process.platform === 'linux' && ((!env.DISPLAY && !env.WAYLAND_DISPLAY) || !env.DBUS_SESSION_BUS_ADDRESS || !env.XDG_RUNTIME_DIR)) {
         try {
             const session = execFileSync('/usr/bin/systemctl', ['--user', 'show-environment'], { encoding: 'utf8', timeout: 2000 });
             for (const line of session.split('\n')) {
@@ -35,15 +35,19 @@ export async function serveWithDesktopRuntime(dataDir: string, config: Partial<E
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
         throw new Error('Invalid Xratu desktop-runtime.json; reinstall the Xratu CLI.');
     }
-    delete env.ELECTRON_RUN_AS_NODE;
+    for (const key of Object.keys(env)) {
+        if (key.toLowerCase() === 'electron_run_as_node') delete env[key];
+    }
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
     const displayArgs = process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY
         ? ['--ozone-platform=headless', '--disable-gpu'] : [];
-    const child = spawn(runtime.command, [...runtime.args, ...displayArgs, '--api-only', `--user-data-dir=${dataDir}`, `--api-config=${JSON.stringify(config)}`], {
+    const localeArgs = defaultLocale ? [`--locale=${defaultLocale}`] : [];
+    const child = spawn(runtime.command, [...runtime.args, ...displayArgs, ...localeArgs, '--api-only', `--user-data-dir=${dataDir}`, `--api-config=${JSON.stringify(config)}`], {
         env, cwd: runtime.cwd, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
     });
     const exited = once(child, 'exit');
-    const launcherIdentity = captureIdentity(child.pid);
+    let launcherIdentity: ProcessIdentity | null = null;
+    captureIdentityAsync(child.pid, identity => { launcherIdentity = identity; });
     let nativeIdentity: ProcessIdentity | null = null;
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     let stoppingTree: ProcessIdentity[] = [];
@@ -87,7 +91,7 @@ export async function serveWithDesktopRuntime(dataDir: string, config: Partial<E
                 } catch { /* wait for the next runtime publication */ }
             };
             watcher = watch(dataDir, () => { void check().catch(reject); });
-            timer = setTimeout(() => reject(new Error('Xratu native API service did not become ready. Check the Desktop/keyring session.')), 17000);
+            timer = setTimeout(() => reject(new Error('Xratu native API service did not become ready. Check the Desktop/keyring session.')), 30000);
             child.once('error', reject);
             void exited.then(([code]) => { if (code !== 0) reject(new Error(`Xratu native API service exited (${code}).`)); }, reject);
             void check().catch(reject);

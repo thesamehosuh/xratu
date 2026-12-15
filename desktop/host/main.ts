@@ -654,6 +654,7 @@ function installIpc() {
     });
 
     let installingHermes = false;
+    let pendingHermesRetry: { home: string; action: 'install' | 'update' } | undefined;
     ipcMain.handle(channels.hermesPlugin, async (event, ...args: unknown[]) => {
         const input = z.tuple([hermesAction]).safeParse(args);
         if (!canInvoke(event) || !input.success || installingHermes) return 'none';
@@ -664,15 +665,19 @@ function installIpc() {
         const dir = dirs.find(d => path.isAbsolute(d) && binNames.some(name => existsSync(path.join(d, name))));
         if (!dir || !path.isAbsolute(home)) return 'none';
         try {
-            const action = hermesPluginAction(path.join(__dirname, 'integrations', 'hermes'), home);
+            const detected = hermesPluginAction(path.join(__dirname, 'integrations', 'hermes'), home);
+            const pending = pendingHermesRetry?.home === home ? pendingHermesRetry.action : undefined;
+            const action = detected !== 'none' ? detected : pending ?? 'none';
             if (action === 'none' || input.data[0] !== action) return action;
             installingHermes = true;
-            return await new Promise<string>(resolve => {
+            const result = await new Promise<'done' | 'failed'>(resolve => {
                 execFile(process.execPath, [path.join(__dirname, 'xratu-cli.cjs'), 'integrations', 'hermes', 'install', '--home', home],
                     { cwd: app.getPath('home'), windowsHide: true, timeout: 90_000,
                         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', PATH: [dir, process.env.PATH].filter(Boolean).join(path.delimiter) } },
                     error => resolve(error ? 'failed' : 'done'));
             });
+            pendingHermesRetry = result === 'done' ? undefined : { home, action };
+            return result;
         } catch { return input.data[0] === 'check' ? 'none' : 'failed'; }
         finally { installingHermes = false; }
     });
@@ -1503,10 +1508,12 @@ if (!headlessApiOnly && !app.requestSingleInstanceLock()) {
                 });
             }
         });
+        const requestedLocale = locale.safeParse(app.commandLine.getSwitchValue('locale'));
+        const startupLocale: Locale = requestedLocale.success ? requestedLocale.data : defaultLocale;
         service = new ProjectService(
             path.join(__dirname, 'service.cjs'),
             app.getPath('userData'),
-            defaultLocale,
+            startupLocale,
             () => {
                 if (apiOnly) { app.exit(1); return; }
                 window?.webContents.send(channels.serviceLost);
