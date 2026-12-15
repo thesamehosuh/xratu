@@ -209,7 +209,7 @@ export const snapshot = z.strictObject({
 export type Snapshot = z.infer<typeof snapshot>;
 
 const errorCode = z.enum([
-    'folderUnavailable', 'storageUnavailable', 'serviceUnavailable', 'invalidRequest',
+    'folderUnavailable', 'backgroundProfileBusy', 'desktopProfileBusy', 'storageUnavailable', 'serviceUnavailable', 'invalidRequest',
     'invalidEndpoint', 'insecureEndpointHttp', 'offlineBlocked', 'turnBusy', 'modelConnectionFailed',
     'editConflict', 'checkpointUnavailable', 'invalidImage', 'invalidTextFile', 'invalidHistoryFolder',
     'providerAuthFailed', 'providerKeyMissing', 'keyStorageUnavailable', 'fileUnavailable',
@@ -331,6 +331,9 @@ export const windowState = z.strictObject({
   canMinimize: z.boolean().optional(),
 });
 export type WindowState = z.infer<typeof windowState>;
+
+export const hermesAction = z.enum(['check', 'install', 'update']);
+export const hermesResult = z.enum(['none', 'install', 'update', 'done', 'failed']);
 
 export const channels = {
     setVisibleThreads: 'workspace:set-visible-threads',
@@ -518,6 +521,7 @@ export const channels = {
     saveExternalApiConfig: 'workspace:save-external-api-config',
     createApiToken: 'workspace:create-api-token',
     revokeApiToken: 'workspace:revoke-api-token',
+    hermesPlugin: 'workspace:hermes-plugin',
     getAppUpdateState: 'workspace:get-app-update-state',
     checkAppUpdates: 'workspace:check-app-updates',
     downloadAppUpdate: 'workspace:download-app-update',
@@ -715,6 +719,7 @@ export interface WorkspaceBridge {
     saveExternalApiConfig(config: ExternalApiConfig): Promise<BridgeReply>;
     createApiToken(input: CreateApiTokenInput): Promise<BridgeReply>;
     revokeApiToken(tokenId: string): Promise<BridgeReply>;
+    hermesPlugin(action: z.infer<typeof hermesAction>): Promise<z.infer<typeof hermesResult>>;
     getAppUpdateState(): Promise<BridgeReply>;
     checkAppUpdates(force?: boolean, silent?: boolean): Promise<BridgeReply>;
     downloadAppUpdate(): Promise<BridgeReply>;

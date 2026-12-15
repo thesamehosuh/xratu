@@ -1190,14 +1190,18 @@ export async function probeOpenCodeCliModel(opts: {
 
     const cwd = await mkdtemp(path.join(os.tmpdir(), 'xratu-opencode-probe-'));
     const resultAbort = new AbortController();
-    const signal = AbortSignal.any([opts.signal, resultAbort.signal, AbortSignal.timeout(25_000)]);
+    const timeoutSignal = AbortSignal.timeout(25_000);
+    const signal = AbortSignal.any([opts.signal, resultAbort.signal, timeoutSignal]);
     const start = Date.now();
     let verdict: ProxyProbeResult | undefined;
+    let output = '';
+    const MAX_PROBE_OUTPUT_CHARS = 4096;
 
     const classify = (body: string): ProxyProbeResult => {
         const { kind, cooldownUntil } = classifyOpenCodeRotatableError({ endpoint: 'https://opencode.ai', isOpenCodeCli: true, body });
         return { ok: false, kind, cooldownUntil, latencyMs: Date.now() - start };
     };
+    const timedOutLocally = () => timeoutSignal.aborted && !opts.signal.aborted && !resultAbort.signal.aborted;
 
     try {
         const result = await runCliEngineTurn({
@@ -1216,8 +1220,10 @@ export async function probeOpenCodeCliModel(opts: {
             signal,
             onEvent: (event) => {
                 if (verdict || signal.aborted) return;
-                if (event.type === 'text' || event.type === 'thinking' || (event.type === 'usage' && event.outputTokens > 0)) {
-                    verdict = { ok: true, latencyMs: Date.now() - start };
+                if (event.type === 'text') {
+                    if (output.length < MAX_PROBE_OUTPUT_CHARS) {
+                        output += event.text.slice(0, MAX_PROBE_OUTPUT_CHARS - output.length);
+                    }
                 } else if (event.type === 'error' || event.type === 'retry') {
                     const failure = classify(event.message);
                     if (event.type === 'error' || failure.kind) verdict = failure;
@@ -1225,9 +1231,14 @@ export async function probeOpenCodeCliModel(opts: {
                 if (verdict) resultAbort.abort();
             },
         });
-        return verdict ?? classify(result.stderr);
+        if (verdict) return verdict;
+        if (timedOutLocally()) return { ok: false, kind: 'dead', latencyMs: Date.now() - start };
+        const failure = classify([result.stderr, output].filter(Boolean).join('\n'));
+        return !signal.aborted && result.exitCode === 0 && !failure.kind && /^[*_`"'\s]*ok(?:ay)?[.!]*[*_`"'\s]*$/i.test(output.trim())
+            ? { ok: true, latencyMs: Date.now() - start } : failure;
     } catch {
-        return verdict ?? { ok: false };
+        if (verdict) return verdict;
+        return timedOutLocally() ? { ok: false, kind: 'dead', latencyMs: Date.now() - start } : { ok: false };
     } finally {
         await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
     }

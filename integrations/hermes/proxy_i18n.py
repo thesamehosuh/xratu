@@ -45,7 +45,7 @@ LABELS = {
     'direct': ('Direct', 'مستقیم'),
     'xratu_default': ('Xratu default', 'پیش فرض اکسراتو'),
     'unavailable_node': ('Unavailable node', 'نود در دسترس نیست'),
-    'locked': ('Open Xratu Desktop to unlock saved nodes.', 'برای دسترسی به نودهای ذخیره شده، اکسراتو رو باز کن.'),
+    'locked': ('Saved nodes are locked. Retry /proxy when the host keyring is available.', 'نودهای ذخیره شده قفل هستن. وقتی کلیددان سیستم در دسترس بود دوباره /proxy رو بزن.'),
     'missing_core': ('Install the proxy core in Xratu network settings.', 'هسته پروکسی رو از تنظیمات شبکه اکسراتو نصب کن.'),
     'disabled': ('Enable the built-in proxy in Xratu network settings to use this choice.', 'برای استفاده از این انتخاب، پروکسی داخلی رو توی تنظیمات شبکه اکسراتو روشن کن.'),
     'offline': ('Xratu is offline.', 'اکسراتو آفلاینه.'),

@@ -98,3 +98,11 @@ test('clipped tool JSON and null history rows preserve the surrounding answer', 
     assert.equal(hermesAnswer(text.replace('After', 'Middle' + tag + 'After'), turn), 'BeforeMiddleAfter');
     assert.doesNotThrow(() => visibleConversation([null, { ...row('1', 'assistant', text), hermes: turn }]));
 });
+
+test('Hermes title jobs stay out of chat even with legacy cached request text', () => {
+    const content = 'Continue this Hermes conversation. \nNo Hermes tools are available for this request. Return the requested answer directly.\nConversation:\n'
+        + JSON.stringify([{ role: 'system', content: "You name chat sessions. Given the user's opening message, write a title" }, { role: 'user', content: 'Nyx' }]);
+    const answer = row('a', 'assistant', '{"title":"Discuss Nyx"}');
+    assert.deepEqual(visibleConversation([{ ...row('a', 'user', content), hermes: { text: 'Nyx' } }, answer]), []);
+    assert.deepEqual(visibleConversation([row('a', 'user', 'Nyx'), answer]).at(-1), answer);
+});

@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, watch } from 'node:fs';
+import { watch } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -17,18 +17,29 @@ const runtimeSchema = z.strictObject({
 
 /** Use Xratu's native keyring broker for a saved proxy vault; no secrets leave Xratu. */
 export async function serveWithDesktopRuntime(dataDir: string, config: Partial<ExternalApiConfig>, json: boolean): Promise<boolean> {
-    if (!existsSync(path.join(dataDir, 'proxy', 'subscriptions.enc'))) return false;
-    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+    // A gateway started before graphical login may not inherit the user's display.
+    // Reuse the native API-only host so opening Desktop attaches to the same service.
+    const env = { ...process.env };
+    if (process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
+        try {
+            const session = execFileSync('/usr/bin/systemctl', ['--user', 'show-environment'], { encoding: 'utf8', timeout: 2000 });
+            for (const line of session.split('\n')) {
+                const match = /^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_CURRENT_DESKTOP|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=(.+)$/.exec(line);
+                if (match && !env[match[1]]) env[match[1]] = match[2];
+            }
+        } catch { /* No graphical user session. */ }
+    }
     let runtime: z.infer<typeof runtimeSchema>;
     try { runtime = runtimeSchema.parse(JSON.parse(await readFile(path.join(__dirname, 'desktop-runtime.json'), 'utf8'))); }
     catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
         throw new Error('Invalid Xratu desktop-runtime.json; reinstall the Xratu CLI.');
     }
-    const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
-    const child = spawn(runtime.command, [...runtime.args, '--api-only', `--user-data-dir=${dataDir}`, `--api-config=${JSON.stringify(config)}`], {
+    const displayArgs = process.platform === 'linux' && !env.DISPLAY && !env.WAYLAND_DISPLAY
+        ? ['--ozone-platform=headless', '--disable-gpu'] : [];
+    const child = spawn(runtime.command, [...runtime.args, ...displayArgs, '--api-only', `--user-data-dir=${dataDir}`, `--api-config=${JSON.stringify(config)}`], {
         env, cwd: runtime.cwd, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
     });
     const exited = once(child, 'exit');

@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { cliInstallPaths, managedCliInvocation, installHermesIntegration, refreshCliInstallation, type CliInstallOptions } from '../host/cli-install';
+import { hermesPluginAction, cliInstallPaths, managedCliInvocation, installHermesIntegration, refreshCliInstallation, type CliInstallOptions } from '../host/cli-install';
 
 function runInstalled(options: CliInstallOptions): string {
     return process.platform === 'win32'
@@ -207,5 +207,22 @@ test('Hermes can invoke the installed Windows launcher with literal spaced data 
         const invocation = managedCliInvocation(bin, args, 'win32');
         const result = execFileSync(invocation.file, invocation.args, { env: invocation.env, encoding: 'utf8' });
         assert.deepEqual(JSON.parse(result), args);
+    } finally { f.clean(); }
+});
+
+test('Hermes action follows bundled plugin changes and respects Hermes ownership', () => {
+    const f = fixture();
+    try {
+        const source = path.join(f.options.source, 'integrations/hermes');
+        const home = path.join(f.dir, 'hermes');
+        assert.throws(() => hermesPluginAction(path.join(f.dir, 'missing-bundle'), home));
+        assert.equal(hermesPluginAction(source, home), 'install');
+        installHermesIntegration(source, f.options.root, home);
+        assert.equal(hermesPluginAction(source, home), 'none');
+        f.bundle('two');
+        assert.equal(hermesPluginAction(source, home), 'update');
+        fs.mkdirSync(path.join(home, 'plugins/xratu'));
+        fs.writeFileSync(path.join(home, 'plugins/xratu/plugin.yaml'), 'managed');
+        assert.equal(hermesPluginAction(source, home), 'none');
     } finally { f.clean(); }
 });

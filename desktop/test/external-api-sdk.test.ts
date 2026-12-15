@@ -182,14 +182,20 @@ test('background serve starts one profile server for concurrent launchers and re
             const lock = path.join(dataDir, 'xratu-service.lock');
             const watcher = watch(lock);
             try {
-                const changed = new Promise<void>((resolve, reject) => {
-                    watcher.once('change', () => resolve());
-                    watcher.once('error', reject);
+                const released = new Promise<void>((resolve, reject) => {
+                    const check = () => void readFile(lock).catch((err: NodeJS.ErrnoException) => {
+                        if (err.code === 'ENOENT') resolve();
+                    });
+                    watcher.on('change', check);
+                    watcher.once('error', (err: NodeJS.ErrnoException) => {
+                        if (err.code === 'ENOENT') resolve();
+                        else reject(err);
+                    });
                 });
                 process.kill(pid, 'SIGTERM');
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 try {
-                    await Promise.race([changed, new Promise<void>(resolve => {
+                    await Promise.race([released, new Promise<void>(resolve => {
                         timer = setTimeout(resolve, 10_000);
                     })]);
                 } finally {
@@ -202,6 +208,24 @@ test('background serve starts one profile server for concurrent launchers and re
         }
         await rm(dataDir, { recursive: true, force: true });
     }
+});
+
+test('Desktop retries a busy profile without restarting or taking the live lock', async t => {
+    const dataDirectory = await mkdtemp(path.join(os.tmpdir(), 'xratu-profile-retry-'));
+    const owner = createXratuServiceCore({ dataDirectory, defaultLocale: 'en', headless: true });
+    await owner.ready();
+    const desktop = createXratuServiceCore({ dataDirectory, defaultLocale: 'en', headless: false });
+    t.after(async () => {
+        await desktop.shutdown();
+        await owner.shutdown();
+        await rm(dataDirectory, { recursive: true, force: true });
+    });
+    await assert.rejects(desktop.ready(), ProfileAlreadyOwnedError);
+    assert.deepEqual(await desktop.handle({ type: 'read' }), { status: 'error', code: 'backgroundProfileBusy' });
+    assert.equal((await owner.handle({ type: 'read' })).status, 'ok');
+    await owner.shutdown();
+    const replies = await Promise.all([desktop.handle({ type: 'read' }), desktop.handle({ type: 'read' })]);
+    assert.deepEqual(replies.map(r => r.status), ['ok', 'ok']);
 });
 
 test('external API security: discovery, CSRF/Host, private search guard, scopes, plan allowlist, revocation, and profile lock', async () => {

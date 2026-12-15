@@ -1831,6 +1831,7 @@ function App() {
                     if (!wide) setSidebarOpen(false);
                     setDownloadsOpen(true);
                 }}
+                onNotify={notify}
                 onCheckUpdates={handleAppUpdateAction}
                 appUpdateState={appUpdateState}
                 prCount={activePrView?.links.length ?? 0}

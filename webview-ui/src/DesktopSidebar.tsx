@@ -170,6 +170,7 @@ interface DesktopSidebarProps {
     onOpenUsage?: () => void;
     onOpenPullRequests?: () => void;
     onOpenDownloads?: () => void;
+    onNotify?: (message: string, tone: "calm" | "error") => void;
     onCheckUpdates?: () => void;
     appUpdateState?: AppUpdateState;
     prCount?: number;
@@ -190,7 +191,7 @@ export function DesktopSidebar({
     language, working, error, threadChangeSeq,
     onClose, onOpenFolder, onOpenScratch, onOpenAddProject, onSelectProject, onProjectSettings, onRemoveProject,
     onSelectThread, onNewThread, onRenameThread, onDeleteThread, onForkThread, onOrganizeThread,
-    onOpenSettings, onOpenSettingsSection, onOpenUsage, onOpenPullRequests, onOpenDownloads, onCheckUpdates, appUpdateState, prCount = 0, downloadCount = 0,
+    onOpenSettings, onOpenSettingsSection, onOpenUsage, onOpenPullRequests, onOpenDownloads, onNotify, onCheckUpdates, appUpdateState, prCount = 0, downloadCount = 0,
     activeDownloads = false, canGoBack = false, canGoForward = false,
     onGoBack, onGoForward, confirmDeleteThread = true, savedDrafts = [], onRememberLegacySession,
 }: DesktopSidebarProps) {
@@ -199,6 +200,19 @@ export function DesktopSidebar({
     const [layoutMode, setLayoutMode] = useState<SidebarLayoutMode>('unified');
     const [projectFilterId, setProjectFilterId] = useState<string | null>(null);
     const [shelf, setShelf] = useState<'hermes' | 'settled' | null>(null);
+    const [pluginAction, setPluginAction] = useState<'install' | 'update'>();
+    const [installing, setInstalling] = useState(false);
+    useEffect(() => {
+        if (installing || !window.workspace.hermesPlugin) return;
+        let current = true;
+        const check = () => void window.workspace.hermesPlugin('check').then(action => {
+            if (current) setPluginAction(action === 'install' || action === 'update' ? action : undefined);
+        }).catch(() => undefined);
+        check();
+        window.addEventListener('focus', check);
+        return () => { current = false; window.removeEventListener('focus', check); };
+    }, [installing]);
+    const pluginLabel = pluginAction === 'install' ? labels.hermesInstall : labels.hermesUpdate;
     const shelfOpen = shelf !== null;
     const shelfLabel = shelf === 'hermes' ? labels.sidebarHermesRow : labels.sidebarSettledRow;
     const [sidebarPicker, setSidebarPicker] = useState<'projects' | 'newThread' | null>(null);
@@ -915,7 +929,7 @@ export function DesktopSidebar({
 
         const isDragging = dragSession?.key === key;
         const shift = dragShifts.get(key);
-        const unreadStatus = !selected && !thread.settledAt
+        const unreadStatus = !(thread.hermes && thread.unreadStatus === 'complete') && !selected && !thread.settledAt
             && (thread.unreadStatus === 'complete' || thread.unreadStatus === 'failed')
             ? thread.unreadStatus
             : undefined;
@@ -942,7 +956,20 @@ export function DesktopSidebar({
                         onSelectThread(project.id, thread.id);
                     }}
                 >
-                    {isSettledCard ? (
+                    {thread.hermes && !isSettledCard ? (
+                        <div className="desktop-hermes-conversation">
+                            <MessageSquare size={14} aria-hidden="true" />
+                            <span className="xratu-thread-card-title" dir="auto">{thread.title || t('sessionsUntitled')}</span>
+                            <span className="xratu-thread-age">{formatCompactAge(thread.updatedAt, language)}</span>
+                            <span className="desktop-hermes-context">
+                                {!project.scratch && <bdi dir="auto">{projectDisplayName} · </bdi>}
+                                <bdi dir="ltr">{thread.engineId}</bdi>
+                                {status ? <span className="desktop-thread-status" data-status={status}>{labels[statusLabel[status]]}</span>
+                                    : isActive ? <WorkingStatus language={language} startedAt={thread.runStartedAt} />
+                                    : <span>{labels.slashStatusMessages} {thread.messageCount}</span>}
+                            </span>
+                        </div>
+                    ) : isSettledCard ? (
                         <div className="xratu-settled-card-row">
                             <ProjectBadge project={project} />
                             <span className="xratu-thread-card-title" dir="auto">
@@ -1205,6 +1232,22 @@ export function DesktopSidebar({
                     </div>
 
                     <div className="xratu-sidebar-rail-bottom">
+                        {pluginAction && (
+                            <button type="button" className="xratu-sidebar-rail-btn hermes-install"
+                                aria-label={pluginLabel} data-tooltip={pluginLabel} disabled={installing} aria-busy={installing}
+                                onClick={async () => {
+                                    setInstalling(true);
+                                    const result = await window.workspace.hermesPlugin(pluginAction).catch(() => 'failed');
+                                    if (result === 'failed') onNotify?.(labels.hermesFailed, 'error');
+                                    if (result === 'done') {
+                                        setPluginAction(undefined);
+                                        onNotify?.(labels.hermesDone, 'calm');
+                                    }
+                                    setInstalling(false);
+                                }}>
+                                <Download size={16} aria-hidden="true" />
+                            </button>
+                        )}
                         {onCheckUpdates && appUpdateState && (
                             <AppUpdateButton
                                 language={language}

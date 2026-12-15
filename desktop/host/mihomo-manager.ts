@@ -490,6 +490,30 @@ export class MihomoManager {
         return null;
     }
 
+    private unlocking?: Promise<void>;
+
+    // A login-time gateway may precede the keyring. Retry only on demand and
+    // share one unseal across callers. Never mint a replacement vault key.
+    async retryLockedVault(): Promise<void> {
+        await this.initialize();
+        if (this.vaultState !== 'locked' || !this.opts.keyring) return;
+        this.unlocking ??= this.loadVault().then(async () => {
+            if (this.vaultState === 'unlocked') {
+                this.coreError = null;
+                if (this.isRunning()) {
+                    await this.syncConfigIfNeeded(false);
+                } else if (this.opts.autoStart !== false
+                    && this.opts.getNetworkConfig().proxyMode === 'builtin'
+                    && !this.opts.getNetworkConfig().offline) {
+                    await this.ensureCoreRunning().catch(() => undefined);
+                }
+                this.scheduleAutoRefresh();
+                this.emitStatus();
+            }
+        }).finally(() => { this.unlocking = undefined; });
+        await this.unlocking;
+    }
+
     private async loadVault(): Promise<void> {
         let raw: string;
         try { raw = await readFile(this.vaultFile, 'utf8'); }
@@ -533,7 +557,7 @@ export class MihomoManager {
 
     private assertVaultWritable(): void {
         if (this.vaultState === 'locked' || this.vaultState === 'error') {
-            throw new Error('Saved proxy subscriptions could not be unlocked. Connect to Xratu Desktop with keyring access; the existing vault has been preserved.');
+            throw new Error('Saved proxy subscriptions could not be unlocked. Retry when the OS keyring is available; the existing vault has been preserved.');
         }
     }
 
@@ -876,6 +900,17 @@ export class MihomoManager {
         if (netCfg.offline || netCfg.proxyMode !== 'builtin') {
             return false;
         }
+        if (!this.initialized && !this.initPromise) {
+            await this.initialize();
+        }
+        if (this.initialized && this.vaultState === 'locked') {
+            await this.retryLockedVault();
+        }
+        if (this.vaultState === 'locked' || this.vaultState === 'error') {
+            this.coreError = 'Saved proxy subscriptions are locked. Retry when the host OS keyring is available.';
+            this.emitStatus();
+            return false;
+        }
         if (this.isRunning()) {
             await this.syncConfigIfNeeded(false);
             return true;
@@ -1106,6 +1141,7 @@ export class MihomoManager {
     }
 
     async restartCore(): Promise<BuiltInProxyStatus> {
+        await this.retryLockedVault();
         await this.stopCore();
         if (this.opts.getNetworkConfig().proxyMode === 'builtin' && !this.opts.getNetworkConfig().offline) {
             await this.ensureCoreRunning();
@@ -1483,7 +1519,7 @@ export class MihomoManager {
         source: string;
         fetchRoute?: 'auto' | 'direct' | 'proxy';
     }): Promise<{ status: BuiltInProxyStatus; importedCount: number; skippedCount: number; message?: string }> {
-        await this.initialize();
+        await this.retryLockedVault();
         this.assertVaultWritable();
         const raw = input.source.trim();
         const isUrl = /^https?:\/\/[^\s]+$/i.test(raw) && !raw.includes('\n') && !this.isInlineHttpProxyLink(raw);
@@ -1581,7 +1617,7 @@ export class MihomoManager {
     }
 
     async refreshSubscription(subscriptionId: string): Promise<{ status: BuiltInProxyStatus; importedCount: number; skippedCount: number }> {
-        await this.initialize();
+        await this.retryLockedVault();
         const sub = this.subscriptions.find((s) => s.id === subscriptionId);
         if (!sub) throw new Error('Subscription not found.');
         if (sub.sourceType !== 'url') {
@@ -1630,7 +1666,7 @@ export class MihomoManager {
     }
 
     async removeSubscription(subscriptionId: string): Promise<BuiltInProxyStatus> {
-        await this.initialize();
+        await this.retryLockedVault();
         this.subscriptions = this.subscriptions.filter((s) => s.id !== subscriptionId);
         await this.reconcileActiveNodePointers();
         await this.saveVault();
@@ -1640,7 +1676,7 @@ export class MihomoManager {
     }
 
     async toggleSubscription(subscriptionId: string, enabled: boolean): Promise<BuiltInProxyStatus> {
-        await this.initialize();
+        await this.retryLockedVault();
         const sub = this.subscriptions.find((s) => s.id === subscriptionId);
         if (sub) {
             sub.enabled = enabled;
@@ -1653,7 +1689,7 @@ export class MihomoManager {
     }
 
     async selectDefaultNode(nodeId: string | null): Promise<BuiltInProxyStatus> {
-        await this.initialize();
+        await this.retryLockedVault();
         const target = nodeId ? this.getNodeById(nodeId) : undefined;
         this.activeNodeId = target ? target.id : null;
         const cfg = this.builtinConfig();
@@ -1666,7 +1702,7 @@ export class MihomoManager {
     }
 
     async toggleNode(nodeId: string, enabled: boolean): Promise<BuiltInProxyStatus> {
-        await this.initialize();
+        await this.retryLockedVault();
         const cfg = this.builtinConfig();
         const disabled = new Set(cfg.disabledNodeIds);
         if (enabled) disabled.delete(nodeId);
@@ -1684,7 +1720,7 @@ export class MihomoManager {
         token: string;
         items: ExternalProxyImportItem[];
     }> {
-        await this.initialize();
+        await this.retryLockedVault();
         const discovered = await discoverExternalClientSubscriptions(opts);
         const existingUrls = new Set(
             this.subscriptions.filter((s) => s.sourceType === 'url').map((s) => s.rawSource),
@@ -1725,7 +1761,7 @@ export class MihomoManager {
         token: string,
         itemIds: readonly string[],
     ): Promise<{ status: BuiltInProxyStatus; importedCount: number; skippedCount: number; message?: string }> {
-        await this.initialize();
+        await this.retryLockedVault();
         this.assertVaultWritable();
         const staged = this.stagedExternalImport;
         const STAGING_TTL_MS = 10 * 60_000;
@@ -1840,7 +1876,7 @@ export class MihomoManager {
     }
 
     async setSubsystemRoute(subsystem: ProxySubsystem, route: ProxyRouteSpec): Promise<BuiltInProxyStatus> {
-        await this.initialize();
+        await this.retryLockedVault();
         const cfg = this.builtinConfig();
         const nextDefaults = { ...cfg.subsystemDefaults, [subsystem]: route };
         const extra: Partial<ResolvedBuiltinProxyConfig> = subsystem === 'threads'
@@ -1859,7 +1895,7 @@ export class MihomoManager {
     }
 
     async setProviderScopeRoute(scope: ProxyProviderScope, route: ProxyRouteSpec): Promise<BuiltInProxyStatus> {
-        await this.initialize();
+        await this.retryLockedVault();
         const cfg = this.builtinConfig();
         const resolvedRoute: ProxyRouteSpec = route === 'inherit'
             ? (scope === 'iranian' ? 'auto' : scope === 'opencode-free' ? 'opencode-smart' : 'fastest')
@@ -1932,7 +1968,7 @@ export class MihomoManager {
         passive?: boolean;
         signal?: AbortSignal;
     }): Promise<BuiltInProxyStatus> {
-        await this.initialize();
+        await this.retryLockedVault();
         if (!this.isRunning()) {
             if (options?.passive) return { ...this.getStatus(), probes: [] };
             await this.ensureCoreRunning();
@@ -1973,10 +2009,9 @@ export class MihomoManager {
                 endpoint: 'https://opencode.ai/zen/v1', model: probeModel, useOpenCodeCli,
             }, options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(probeTimeout)]) : AbortSignal.timeout(probeTimeout));
             if (options?.signal?.aborted) return;
-            probes.push({ id: node.id, latencyMs: res.latencyMs ?? null, ok: res.ok });
-            if (res.ok) {
-                this.reputation.markOpenCodeClean(node.id, node.server, res.latencyMs, undefined, key, probeStartedAt);
-            } else if (res.kind) {
+            const ok = res.ok && this.reputation.markOpenCodeClean(node.id, node.server, res.latencyMs, undefined, key, probeStartedAt);
+            probes.push({ id: node.id, latencyMs: res.latencyMs ?? null, ok });
+            if (!res.ok && res.kind) {
                 this.reputation.markOpenCodeFailed(node.id, node.server, res.kind, res.cooldownUntil, undefined, key);
             }
         };
@@ -2044,7 +2079,7 @@ export class MihomoManager {
             && existing.status !== 'unknown'
             && turnStartedAt !== undefined
             && existing.lastTestedAt !== undefined
-            && existing.lastTestedAt > turnStartedAt,
+            && existing.lastTestedAt >= turnStartedAt,
         );
         const newCleanNode = node && !newerFailureRecorded ? node : undefined;
         if (newCleanNode) this.reputation.markOpenCodeClean(newCleanNode.id, newCleanNode.server, undefined, undefined, key);
@@ -2115,7 +2150,7 @@ export class MihomoManager {
                 cooldownUntil: verdict.cooldownUntil,
             };
         } catch {
-            return { ok: false, kind: 'dead' };
+            return signal.aborted ? { ok: false } : { ok: false, kind: 'dead' };
         } finally {
             await agent.close().catch(() => undefined);
         }
@@ -2151,7 +2186,7 @@ export class MihomoManager {
                 ? { ok: true, latencyMs }
                 : { ok: false, latencyMs, kind: 'dead' };
         } catch {
-            return { ok: false, kind: 'dead' };
+            return signal.aborted ? { ok: false } : { ok: false, kind: 'dead' };
         } finally {
             await agent.close().catch(() => undefined);
         }
@@ -2178,7 +2213,7 @@ export class MihomoManager {
         applyToGroup?: boolean;
         wallClockMs?: number;
     }): Promise<HuntOutcome> {
-        await this.initialize();
+        await this.retryLockedVault();
         if (!this.isRunning()) {
             const started = await this.ensureCoreRunning();
             if (!started) {
@@ -2284,6 +2319,13 @@ export class MihomoManager {
             };
 
             const useOpenCodeCli = input.target === 'opencode' && input.useOpenCodeCli === true;
+            const eligibleOpenCodeCount = input.target === 'opencode'
+                ? this.reputation.selectUniqueCandidates(candidatePool, {
+                    mode: 'opencode',
+                    model: key,
+                    excludeNodeId,
+                }).length
+                : 0;
             const outcome = await runSmartNodeHunt({
                 mode: input.target,
                 reason: input.reason,
@@ -2295,7 +2337,15 @@ export class MihomoManager {
                 failedNodeId: excludeNodeId,
                 failedNodeName: fromNodeName ?? undefined,
                 concurrency: useOpenCodeCli ? 3 : 4,
-                wallClockMs: input.wallClockMs ?? (input.reason === 'manual' ? 135_000 : useOpenCodeCli ? 45_000 : 20_000),
+                wallClockMs: input.wallClockMs ?? (input.target === 'opencode'
+                    ? Math.min(
+                        useOpenCodeCli ? 14 * 60_000 : 270_000,
+                        Math.max(
+                            input.reason === 'manual' ? 135_000 : 45_000,
+                            Math.ceil(eligibleOpenCodeCount / (useOpenCodeCli ? 3 : 4)) * (useOpenCodeCli ? 30_000 : 12_000),
+                        ),
+                    )
+                    : 20_000),
                 signal: cancellation && input.signal ? AbortSignal.any([input.signal, cancellation.signal])
                     : cancellation?.signal ?? input.signal,
                 precheckDelay: (node, sig) => (

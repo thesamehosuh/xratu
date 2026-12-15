@@ -3537,6 +3537,7 @@ export function DesktopThread({
         && !active && !busy
         && lastMessage?.role === 'assistant'
         && lastMessage.status === 'complete'
+        && !lastMessage.hermes && !thread?.externalOrigin
         && lastMessage.mode === 'plan'
         && lastMessage.content.trim().length > 0,
     );

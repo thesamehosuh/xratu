@@ -154,14 +154,20 @@ test('updates proxy subsystem is backwards-compatible and defaults to direct', (
     applyNetworkConfig(defaultNetworkConfig);
 });
 
-test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 verification, restart cache, tamper rejection, cancel, and offline guard', async (t) => {
+for (const platform of ['linux', 'win32'] as const) {
+const windows = platform === 'win32';
+const filename = windows ? 'xratu-0.2.0-win-x64.exe' : 'xratu-0.2.0-linux-x64.AppImage';
+const kind = windows ? 'nsis' : 'appimage';
+test(platform + ' AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 verification, restart cache, tamper rejection, cancel, and offline guard', async (t) => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-updater-test-'));
     t.after(async () => {
         applyNetworkConfig(defaultNetworkConfig);
         await rm(tmpDir, { recursive: true, force: true });
     });
 
-    const payload = Buffer.from('synthetic-xratu-0.2.0-appimage-binary-payload\n'.repeat(1024), 'utf8');
+    const payload = windows && process.env.XRATU_TEST_NSIS
+        ? await readFile(process.env.XRATU_TEST_NSIS)
+        : Buffer.from(`synthetic-xratu-0.2.0-${kind}-payload\n`.repeat(1024), 'utf8');
     const goodHash = sha256Hex(payload);
     let manifestHits = 0;
     let notModifiedHits = 0;
@@ -197,14 +203,14 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
                 releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.2.0',
                 notes: 'Faster startup and built-in updater.',
                 assets: {
-                    'linux-x64-appimage': {
-                        filename: 'xratu-0.2.0-linux-x64.AppImage',
+                    [windows ? 'win32-x64' : 'linux-x64-appimage']: {
+                        filename,
                         url: untrustedAssetUrl
-                            ? 'https://evil.example.com/xratu-0.2.0-linux-x64.AppImage'
-                            : `${origin}/assets/xratu-0.2.0-linux-x64.AppImage`,
+                            ? `https://evil.example.com/${filename}`
+                            : `${origin}/assets/${filename}`,
                         sha256: goodHash,
                         size: payload.byteLength,
-                        installKind: 'appimage',
+                        installKind: kind,
                     },
                 },
             };
@@ -213,7 +219,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
             return;
         }
 
-        if (urlPath === '/assets/xratu-0.2.0-linux-x64.AppImage') {
+        if (urlPath === `/assets/${filename}`) {
             if (slowDownload) {
                 res.writeHead(200, { 'Content-Length': String(payload.byteLength) });
                 res.write(payload.subarray(0, 1024));
@@ -242,14 +248,14 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     const manifestUrl = `http://127.0.0.1:${port}/latest.json`;
     const events: ServiceEventPayload[] = [];
     const dataDir = path.join(tmpDir, 'profile');
-    const fakeEnv = { APPIMAGE: path.join(tmpDir, 'Xratu.AppImage') };
+    const fakeEnv = windows ? {} : { APPIMAGE: path.join(tmpDir, 'Xratu.AppImage') };
 
     applyNetworkConfig({ ...defaultNetworkConfig, offline: false });
 
     const updater = new AppUpdater(dataDir, (ev) => events.push(ev), {
         currentVersion: '0.1.0',
         manifestUrl,
-        platform: 'linux',
+        platform,
         arch: 'x64',
         env: fakeEnv,
         now: () => fakeNow,
@@ -289,7 +295,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     const upgraded = new AppUpdater(dataDir, () => undefined, {
         currentVersion: '0.2.0',
         manifestUrl,
-        platform: 'linux',
+        platform,
         arch: 'x64',
         env: fakeEnv,
         now: () => fakeNow + 5_000,
@@ -330,7 +336,8 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
 
     const plan = await updater.prepareInstall();
     assert.ok(plan);
-    assert.equal(plan.installKind, 'appimage');
+    assert.equal(plan.installKind, kind);
+    assert.equal(path.extname(plan.filePath), path.extname(filename));
     assert.equal(plan.sha256, goodHash);
     assert.equal(plan.version, '0.2.0');
 
@@ -338,7 +345,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     const restarted = new AppUpdater(dataDir, () => undefined, {
         currentVersion: '0.1.0',
         manifestUrl,
-        platform: 'linux',
+        platform,
         arch: 'x64',
         env: fakeEnv,
         now: () => fakeNow,
@@ -352,7 +359,7 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     const untrustedUpdater = new AppUpdater(path.join(tmpDir, 'profile-untrusted'), () => undefined, {
         currentVersion: '0.1.0',
         manifestUrl,
-        platform: 'linux',
+        platform,
         arch: 'x64',
         env: fakeEnv,
     });
@@ -361,6 +368,8 @@ test('AppUpdater full CDN flow: ETag/304, passive cooldown, download + SHA-256 v
     assert.equal(blocked.phase, 'error');
     assert.equal(blocked.errorCode, 'untrustedUrl');
 });
+
+}
 
 test('swapAppImageAtomic preserves .previous backup and installs executable binary', async (t) => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-appimage-swap-'));

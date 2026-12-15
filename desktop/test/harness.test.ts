@@ -506,6 +506,11 @@ test('Threads: multi-chunk thinking does not duplicate quadratically, provider s
             for await (const chunk of req) chunks.push(chunk as Buffer);
             const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             sink.push(body.messages ?? []);
+            if (body.messages.at(-1)?.content === 'remember this failed request') {
+                res.writeHead(400, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ error: { message: 'fixture rejected request' } }));
+                return;
+            }
             res.writeHead(200, { 'content-type': 'text/event-stream' });
             const write = (delta: Record<string, unknown>, finish_reason: string | null = null) =>
                 res.write(`data: ${JSON.stringify({ choices: [{ delta, finish_reason }] })}\n\n`);
@@ -643,6 +648,16 @@ test('Threads: multi-chunk thinking does not duplicate quadratically, provider s
                 afterStopSent.some((m) => m.role === 'tool' && String(m.content ?? '').includes('secret-token-42')),
                 'stopped turn must preserve completed tool outputs in localHistory for the next turn',
             );
+            for (const prompt of ['remember this failed request', 'now continue']) {
+                const reply = await threads.handle(project, {
+                    type: 'startTurn', projectId: project.id, sessionId, runId: randomUUID(),
+                    endpoint: endpointB, model: 'model-b', mode: 'full', prompt,
+                });
+                assert.equal(reply.status, 'thread');
+                const done = await waitForSnapshot(sessionId, t => !t.run);
+                if (prompt.startsWith('remember')) assert.equal(done.messages.at(-1)?.status, 'failed');
+            }
+            assert.ok(seenBodiesB.at(-1)?.some(m => m.role === 'user' && String(m.content).includes('remember this failed request')));
         } finally {
             await threads.shutdown();
             await new Promise<void>((resolve) => serverA.close(() => resolve()));
