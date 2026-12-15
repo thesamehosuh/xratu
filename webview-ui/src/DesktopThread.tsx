@@ -3532,13 +3532,13 @@ export function DesktopThread({
     const effectiveContextWindow = resolvedOverrideWindow ?? defaultModelContextWindow;
     const canCompact = Boolean(sessionId && effective && !isCliEngine && !active && !busy && (thread?.messages.length ?? 0) >= 4);
     const canFork = Boolean(sessionId && onForkThread && !active && !busy && (thread?.messages.length ?? 0) >= 1);
-    const isHermesThread = Boolean(lastMessage?.hermes || thread?.messages.some((m) => Boolean(m.hermes)));
+    const isHermesTurn = Boolean(lastMessage?.hermes);
     const planReady = Boolean(
         !embeddedSideChat
         && !active && !busy
         && lastMessage?.role === 'assistant'
         && lastMessage.status === 'complete'
-        && !isHermesThread
+        && !isHermesTurn
         && lastMessage.mode === 'plan'
         && lastMessage.content.trim().length > 0,
     );

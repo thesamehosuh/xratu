@@ -15,6 +15,28 @@ const runtimeSchema = z.strictObject({
     cwd: z.string().refine(path.isAbsolute).optional(),
 });
 
+function decodeSystemdEnvValue(raw: string): string {
+    if (raw.startsWith("$'") && raw.endsWith("'") && raw.length >= 3) {
+        const inner = raw.slice(2, -1);
+        return inner.replace(/\\(?:([abefnrtv\\'"?])|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([0-7]{1,3}))/g,
+            (_m, esc?: string, hex?: string, u4?: string, u8?: string, oct?: string) => {
+                if (esc) {
+                    const map: Record<string, string> = {
+                        a: '\x07', b: '\b', e: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
+                        '\\': '\\', "'": "'", '"': '"', '?': '?',
+                    };
+                    return map[esc] ?? esc;
+                }
+                const cp = parseInt(hex ?? u4 ?? u8 ?? oct!, oct ? 8 : 16);
+                return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+            });
+    }
+    if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+        return raw.slice(1, -1).replace(/\\(["\\$`])/g, '$1');
+    }
+    return raw;
+}
+
 /** Use Xratu's native keyring broker for a saved proxy vault; no secrets leave Xratu. */
 export async function serveWithDesktopRuntime(dataDir: string, config: Partial<ExternalApiConfig>, json: boolean, defaultLocale?: string): Promise<boolean> {
     // A gateway started before graphical login may not inherit the user's display or D-Bus session.
@@ -25,7 +47,7 @@ export async function serveWithDesktopRuntime(dataDir: string, config: Partial<E
             const session = execFileSync('/usr/bin/systemctl', ['--user', 'show-environment'], { encoding: 'utf8', timeout: 2000 });
             for (const line of session.split('\n')) {
                 const match = /^(DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_CURRENT_DESKTOP|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)=(.+)$/.exec(line);
-                if (match && !env[match[1]]) env[match[1]] = match[2];
+                if (match && !env[match[1]]) env[match[1]] = decodeSystemdEnvValue(match[2]);
             }
         } catch { /* No graphical user session. */ }
     }

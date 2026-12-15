@@ -3371,7 +3371,11 @@ export class Threads {
                 ...(keepNativeSessionId && activeEngine === 'opencode' && { opencodeWorkspaceBound: true }),
             },
             localHistory: nextLocalHistory,
-            ...(switchedEngine ? { summary: snapshot.summary, replayUserTurns: null } : {}),
+            ...(switchedEngine
+                ? { summary: snapshot.summary, replayUserTurns: null }
+                : trailingFailedRetry && typeof snapshot.replayUserTurns === 'number'
+                    ? { replayUserTurns: Math.max(0, snapshot.replayUserTurns - 1) }
+                    : {}),
             uiHistory: [
                 ...snapshot.uiHistory, ...interruptedReply(snapshot),
                 {

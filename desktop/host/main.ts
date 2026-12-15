@@ -84,7 +84,7 @@ import { DesktopBrowserSessions } from './browser-host';
 import { ProjectService } from './service-client';
 import { isLinuxTilingDesktop, needsLinuxKeyringSwitch } from './linux-keyring';
 import { NotificationPolicy } from './notification-policy';
-import { hermesPluginAction, cliInstallPaths, refreshCliInstallation } from './cli-install';
+import { canInstallHermesPlugin, hermesPluginAction, cliInstallPaths, refreshCliInstallation } from './cli-install';
 
 const entryUrl = 'xratu://app/';
 const appId = 'com.xratu.desktop';
@@ -665,8 +665,11 @@ function installIpc() {
         const dir = dirs.find(d => path.isAbsolute(d) && binNames.some(name => existsSync(path.join(d, name))));
         if (!dir || !path.isAbsolute(home)) return 'none';
         try {
-            const detected = hermesPluginAction(path.join(__dirname, 'integrations', 'hermes'), home);
-            const pending = pendingHermesRetry?.home === home ? pendingHermesRetry.action : undefined;
+            const source = path.join(__dirname, 'integrations', 'hermes');
+            const detected = hermesPluginAction(source, home);
+            const canRetry = pendingHermesRetry?.home === home && canInstallHermesPlugin(source, home);
+            const pending = canRetry ? pendingHermesRetry?.action : undefined;
+            if (pendingHermesRetry?.home === home && !canRetry) pendingHermesRetry = undefined;
             const action = detected !== 'none' ? detected : pending ?? 'none';
             if (action === 'none' || input.data[0] !== action) return action;
             installingHermes = true;

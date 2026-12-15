@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { hermesPluginAction, cliInstallPaths, managedCliInvocation, installHermesIntegration, refreshCliInstallation, type CliInstallOptions } from '../host/cli-install';
+import { canInstallHermesPlugin, hermesPluginAction, cliInstallPaths, managedCliInvocation, installHermesIntegration, refreshCliInstallation, type CliInstallOptions } from '../host/cli-install';
 
 function runInstalled(options: CliInstallOptions): string {
     return process.platform === 'win32'
@@ -219,13 +219,16 @@ test('Hermes action follows bundled plugin changes and respects Hermes ownership
         assert.equal(hermesPluginAction(source, home), 'install');
         installHermesIntegration(source, f.options.root, home);
         assert.equal(hermesPluginAction(source, home), 'none');
+        assert.equal(canInstallHermesPlugin(source, home), true);
         f.bundle('two');
         assert.equal(hermesPluginAction(source, home), 'update');
+        assert.equal(canInstallHermesPlugin(source, home), true);
         // Locally edited or symlinked managed files cannot be auto-updated, so action must return 'none'.
         const providerDir = path.join(home, 'plugins/model-providers/xratu');
         const providerFile = path.join(providerDir, '__init__.py');
         fs.writeFileSync(providerFile, 'user-edit');
         assert.equal(hermesPluginAction(source, home), 'none');
+        assert.equal(canInstallHermesPlugin(source, home), false);
         const outsideDir = path.join(f.dir, 'outside-plugin');
         fs.mkdirSync(outsideDir);
         fs.writeFileSync(path.join(outsideDir, '__init__.py'), 'one');
@@ -233,9 +236,11 @@ test('Hermes action follows bundled plugin changes and respects Hermes ownership
         fs.rmSync(providerDir, { recursive: true });
         fs.symlinkSync(outsideDir, providerDir, process.platform === 'win32' ? 'junction' : 'dir');
         assert.equal(hermesPluginAction(source, home), 'none');
+        assert.equal(canInstallHermesPlugin(source, home), false);
         fs.rmSync(providerDir, { recursive: true });
         fs.mkdirSync(path.join(home, 'plugins/xratu'));
         fs.writeFileSync(path.join(home, 'plugins/xratu/plugin.yaml'), 'managed');
         assert.equal(hermesPluginAction(source, home), 'none');
+        assert.equal(canInstallHermesPlugin(source, home), false);
     } finally { f.clean(); }
 });

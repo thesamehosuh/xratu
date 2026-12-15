@@ -20,7 +20,6 @@ import { startHeadlessXratuServer } from './headless-server';
 import { serveInBackground } from './serve-background';
 import { serveWithDesktopRuntime } from './serve-desktop';
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { resolveWindowsCliSpawn } from './cli-engines';
 import os from 'node:os';
 import { cliInstallPaths, installHermesIntegration } from './cli-install';
@@ -311,22 +310,22 @@ async function main(): Promise<void> {
         const root = process.env.XRATU_CLI_INSTALL_ROOT || cliInstallPaths().root;
         installHermesIntegration(source, root, home, flagBool(flags, 'adopt'));
         const environment: NodeJS.ProcessEnv = { ...process.env, HERMES_HOME: home };
-        const hermesBin = (() => {
-            if (process.platform !== 'win32') return 'hermes';
-            const pathEntries = (environment.PATH ?? environment.Path ?? '').split(path.delimiter);
-            const dirs = [...pathEntries, path.join(os.homedir(), '.local', 'bin'),
-                path.join(home, 'hermes-agent', 'venv', 'Scripts')];
-            for (const dir of dirs) {
-                if (!path.isAbsolute(dir)) continue;
-                for (const name of ['hermes.exe', 'hermes.cmd']) {
-                    const candidate = path.join(dir, name);
-                    if (existsSync(candidate)) return candidate;
-                }
-            }
-            return 'hermes';
-        })();
+        if (process.platform === 'win32') {
+            const currentPath = environment.PATH ?? environment.Path ?? '';
+            delete environment.Path;
+            environment.PATH = [
+                currentPath,
+                path.join(os.homedir(), '.local', 'bin'),
+                path.join(home, 'hermes-agent', 'venv', 'Scripts'),
+            ].filter(Boolean).join(path.delimiter);
+        }
         const runHermes = (args: string[], opts: { encoding?: 'utf8'; stdio?: 'inherit' }) => {
-            const spec = resolveWindowsCliSpawn(hermesBin, args, process.platform, { env: environment });
+            if (process.platform !== 'win32') {
+                return spawnSync('hermes', args, { env: environment, windowsHide: true, ...opts });
+            }
+            const direct = spawnSync('hermes.exe', args, { env: environment, windowsHide: true, ...opts });
+            if ((direct.error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return direct;
+            const spec = resolveWindowsCliSpawn('hermes.cmd', args, 'win32', { env: environment });
             return spawnSync(spec.file, spec.args, {
                 env: environment,
                 windowsHide: true,
