@@ -12,7 +12,7 @@
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { chmod, copyFile, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
@@ -42,7 +42,17 @@ const MAX_REDIRECTS = 6;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CHECK_TIMEOUT_MS = 20_000;
 const PROGRESS_THROTTLE_MS = 120;
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+const DEFAULT_STALL_TIMEOUT_MS = 25_000;
+const DEFAULT_MAX_CONSECUTIVE_RETRIES = 6;
+const DEFAULT_MAX_TOTAL_ATTEMPTS = 40;
+const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
+const DEFAULT_RETRY_MAX_DELAY_MS = 15_000;
 const SAFE_ETAG_PATTERN = /^(?:W\/)?"[\x21\x23-\x7e]{1,256}"$/;
+const STRONG_ETAG_PATTERN = /^"[\x21\x23-\x7e]{1,256}"$/;
+const SAFE_HTTP_DATE_PATTERN = /^[\x20-\x7e]{1,64}$/;
+const CONTENT_RANGE_PATTERN = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i;
+const CONTENT_RANGE_UNSATISFIED_PATTERN = /^bytes\s+\*\/(\d+)$/i;
 
 function normalizeEtag(raw: string | null): string | undefined {
     if (!raw) return undefined;
@@ -51,12 +61,121 @@ function normalizeEtag(raw: string | null): string | undefined {
     return trimmed;
 }
 
+function isStrongEtag(etag: string | undefined): etag is string {
+    return typeof etag === 'string' && STRONG_ETAG_PATTERN.test(etag);
+}
+
+function normalizeLastModified(raw: string | null): string | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (!SAFE_HTTP_DATE_PATTERN.test(trimmed)) return undefined;
+    return Number.isNaN(Date.parse(trimmed)) ? undefined : trimmed;
+}
+
+export function parseContentRange(raw: string | null): { start: number; end: number; total: number | null } | null {
+    if (!raw) return null;
+    const match = CONTENT_RANGE_PATTERN.exec(raw.trim());
+    if (!match) return null;
+    const start = Number.parseInt(match[1], 10);
+    const end = Number.parseInt(match[2], 10);
+    const total = match[3] === '*' ? null : Number.parseInt(match[3], 10);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) return null;
+    if (total !== null && (!Number.isSafeInteger(total) || total <= end)) return null;
+    return { start, end, total };
+}
+
+function parseUnsatisfiedRangeTotal(raw: string | null): number | null {
+    if (!raw) return null;
+    const match = CONTENT_RANGE_UNSATISFIED_PATTERN.exec(raw.trim());
+    if (!match) return null;
+    const total = Number.parseInt(match[1], 10);
+    return Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+    return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function parseRetryAfterMs(raw: string | null, maxMs: number): number | undefined {
+    if (!raw) return undefined;
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+        const seconds = Number.parseInt(trimmed, 10);
+        if (Number.isFinite(seconds) && seconds >= 0) {
+            return Math.min(maxMs, Math.max(0, seconds * 1000));
+        }
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (!Number.isNaN(parsedDate)) {
+        const delta = parsedDate - Date.now();
+        if (delta > 0) return Math.min(maxMs, delta);
+    }
+    return undefined;
+}
+
+class ManagedDownloadError extends Error {
+    readonly retryable: boolean;
+    readonly code?: string;
+    readonly retryAfterMs?: number;
+
+    constructor(
+        message: string,
+        opts: { retryable: boolean; code?: string; retryAfterMs?: number },
+    ) {
+        super(message);
+        this.name = 'ManagedDownloadError';
+        this.retryable = opts.retryable;
+        this.code = opts.code;
+        this.retryAfterMs = opts.retryAfterMs;
+    }
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+    if (ms <= 0) {
+        return signal.aborted ? Promise.reject(new DOMException('Aborted', 'AbortError')) : Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'));
+            return;
+        }
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new DOMException('Aborted', 'AbortError'));
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
+function parsePositiveHeaderLength(raw: string | null): number | null {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const value = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 const ALLOWED_GITHUB_ASSET_HOSTS = new Set([
     'github.com',
     'objects.githubusercontent.com',
     'release-assets.githubusercontent.com',
     'github-releases.githubusercontent.com',
 ]);
+
+interface PersistedPartialDownload {
+    version: string;
+    filename: string;
+    sha256: string;
+    size: number;
+    installKind: UpdateInstallKind;
+    etag?: string;
+    lastModified?: string;
+    downloadedBytes: number;
+}
 
 interface PersistedUpdateCache {
     etag?: string;
@@ -69,6 +188,7 @@ interface PersistedUpdateCache {
         size: number;
         installKind: UpdateInstallKind;
     };
+    partial?: PersistedPartialDownload;
 }
 
 export interface AppUpdaterOptions {
@@ -79,6 +199,12 @@ export interface AppUpdaterOptions {
     env?: NodeJS.ProcessEnv;
     fetchFn?: typeof proxyFetch;
     now?: () => number;
+    connectTimeoutMs?: number;
+    stallTimeoutMs?: number;
+    maxConsecutiveRetries?: number;
+    maxTotalAttempts?: number;
+    retryBaseDelayMs?: number;
+    retryMaxDelayMs?: number;
 }
 
 export interface VerifiedInstallPlan {
@@ -256,6 +382,12 @@ export class AppUpdater {
     private readonly env: NodeJS.ProcessEnv;
     private readonly fetchFn: typeof proxyFetch;
     private readonly now: () => number;
+    private readonly connectTimeoutMs: number;
+    private readonly stallTimeoutMs: number;
+    private readonly maxConsecutiveRetries: number;
+    private readonly maxTotalAttempts: number;
+    private readonly retryBaseDelayMs: number;
+    private readonly retryMaxDelayMs: number;
 
     private cache: PersistedUpdateCache = {};
     private cacheLoaded = false;
@@ -263,6 +395,7 @@ export class AppUpdater {
     private activeAsset: UpdateAsset | null = null;
     private stagedFilePath: string | null = null;
     private activeAbort: AbortController | null = null;
+    private abortIntent: 'pause' | 'cancel' | null = null;
     private checkInFlight: Promise<AppUpdateState> | null = null;
     private downloadInFlight: Promise<AppUpdateState> | null = null;
     private state: AppUpdateState;
@@ -282,6 +415,12 @@ export class AppUpdater {
         this.arch = opts.arch ?? process.arch;
         this.fetchFn = opts.fetchFn ?? proxyFetch;
         this.now = opts.now ?? (() => Date.now());
+        this.connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+        this.stallTimeoutMs = opts.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS;
+        this.maxConsecutiveRetries = opts.maxConsecutiveRetries ?? DEFAULT_MAX_CONSECUTIVE_RETRIES;
+        this.maxTotalAttempts = opts.maxTotalAttempts ?? DEFAULT_MAX_TOTAL_ATTEMPTS;
+        this.retryBaseDelayMs = opts.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+        this.retryMaxDelayMs = opts.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
         this.state = {
             currentVersion: this.currentVersion,
             phase: 'idle',
@@ -334,6 +473,7 @@ export class AppUpdater {
                 ...(typeof this.cache.checkedAt === 'number' ? { checkedAt: this.cache.checkedAt } : {}),
                 ...(this.cache.manifest ? { manifest: this.cache.manifest } : {}),
                 ...(this.cache.staged ? { staged: this.cache.staged } : {}),
+                ...(this.cache.partial ? { partial: this.cache.partial } : {}),
             };
             try {
                 await writeFile(tmp, `${JSON.stringify(safeCache, null, 2)}\n`, 'utf8');
@@ -344,6 +484,90 @@ export class AppUpdater {
         } catch {
             // Non-fatal metadata write failure.
         }
+    }
+
+    private async removePartialFileIfSafe(partPath: string): Promise<void> {
+        if (!isPathInsideDir(partPath, this.stagingDir)) return;
+        try {
+            const info = await lstat(partPath);
+            if (!info.isSymbolicLink() && info.isFile()) {
+                await rm(partPath, { force: true }).catch(() => undefined);
+            }
+        } catch {
+            // File absent or inaccessible - ignore.
+        }
+    }
+
+    private partialMatchesAsset(
+        partial: PersistedPartialDownload | undefined,
+        manifest: UpdateManifest,
+        asset: UpdateAsset,
+    ): partial is PersistedPartialDownload {
+        return Boolean(
+            partial
+            && partial.version === manifest.version
+            && partial.filename === asset.filename
+            && partial.size === asset.size
+            && digestsMatch(partial.sha256, asset.sha256),
+        );
+    }
+
+    private async clearStalePartial(manifest: UpdateManifest, asset?: UpdateAsset): Promise<void> {
+        const partial = this.cache.partial;
+        if (!partial) return;
+        if (asset && this.partialMatchesAsset(partial, manifest, asset)) return;
+        const stalePartPath = path.join(this.stagingDir, `${partial.filename}.part`);
+        await this.removePartialFileIfSafe(stalePartPath);
+        delete this.cache.partial;
+        await this.persistCache();
+    }
+
+    private async inspectPartialFile(manifest: UpdateManifest, asset: UpdateAsset): Promise<number> {
+        const finalPath = path.join(this.stagingDir, asset.filename);
+        const partPath = `${finalPath}.part`;
+        if (!isPathInsideDir(finalPath, this.stagingDir) || !isPathInsideDir(partPath, this.stagingDir)) {
+            throw new ManagedDownloadError('Invalid update staging filename.', {
+                retryable: false,
+                code: 'downloadFailed',
+            });
+        }
+
+        if (this.cache.partial && !this.partialMatchesAsset(this.cache.partial, manifest, asset)) {
+            await this.clearStalePartial(manifest, asset);
+            // Also clear any leftover file with the same filename if a release was re-tagged with a new SHA-256.
+            await this.removePartialFileIfSafe(partPath);
+            return 0;
+        }
+
+        let info: Awaited<ReturnType<typeof lstat>>;
+        try {
+            info = await lstat(partPath);
+        } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                if (this.cache.partial) {
+                    delete this.cache.partial;
+                    await this.persistCache();
+                }
+                return 0;
+            }
+            throw err;
+        }
+
+        if (info.isSymbolicLink() || !info.isFile()) {
+            throw new ManagedDownloadError('Refused to resume update into an unsafe staging path.', {
+                retryable: false,
+                code: 'downloadFailed',
+            });
+        }
+        if (info.size <= 0 || info.size > asset.size || info.size > MAX_DOWNLOAD_BYTES) {
+            await this.removePartialFileIfSafe(partPath);
+            if (this.cache.partial) {
+                delete this.cache.partial;
+                await this.persistCache();
+            }
+            return 0;
+        }
+        return info.size;
     }
 
     private async reconcileManifest(manifest: UpdateManifest, checkedAt: number | undefined, emit: boolean): Promise<AppUpdateState> {
@@ -367,12 +591,14 @@ export class AppUpdater {
 
         if (!isNewerVersion(manifest.version, this.currentVersion)) {
             this.stagedFilePath = null;
+            await this.clearStalePartial(manifest);
             if (emit) this.publish(base);
             else this.state = base;
             return this.getState();
         }
 
         if (!asset) {
+            await this.clearStalePartial(manifest);
             const noAsset: AppUpdateState = {
                 ...base,
                 phase: 'available',
@@ -406,6 +632,7 @@ export class AppUpdater {
                             assetFilename: asset.filename,
                             downloadedBytes: asset.size,
                             totalBytes: asset.size,
+                            bytesPerSecond: 0,
                             sha256: asset.sha256.toLowerCase(),
                             verified: true,
                             canAutoInstall: this.canAutoInstallKind(asset.installKind),
@@ -416,8 +643,72 @@ export class AppUpdater {
                     }
                 }
             } catch {
-                // Staged file missing or changed - fall through to available.
+                // Staged file missing or changed - fall through to partial/available check.
             }
+        }
+
+        // Check if a resumable partial download exists on disk for this exact release artifact.
+        try {
+            const partBytes = await this.inspectPartialFile(manifest, asset);
+            if (partBytes > 0) {
+                const partPath = `${candidatePath}.part`;
+                if (partBytes === asset.size) {
+                    const actualHash = await sha256File(partPath);
+                    if (digestsMatch(actualHash, asset.sha256)) {
+                        await renameWithRetry(partPath, candidatePath);
+                        if (asset.installKind === 'appimage') {
+                            await chmod(candidatePath, 0o755).catch(() => undefined);
+                        }
+                        this.stagedFilePath = candidatePath;
+                        this.cache.staged = {
+                            version: manifest.version,
+                            filename: asset.filename,
+                            sha256: asset.sha256.toLowerCase(),
+                            size: asset.size,
+                            installKind: asset.installKind,
+                        };
+                        delete this.cache.partial;
+                        await this.persistCache();
+                        const readyState: AppUpdateState = {
+                            ...base,
+                            phase: 'ready',
+                            installKind: asset.installKind,
+                            assetFilename: asset.filename,
+                            downloadedBytes: asset.size,
+                            totalBytes: asset.size,
+                            bytesPerSecond: 0,
+                            sha256: asset.sha256.toLowerCase(),
+                            verified: true,
+                            canAutoInstall: this.canAutoInstallKind(asset.installKind),
+                        };
+                        if (emit) this.publish(readyState);
+                        else this.state = readyState;
+                        return this.getState();
+                    }
+                    await this.removePartialFileIfSafe(partPath);
+                    delete this.cache.partial;
+                    await this.persistCache();
+                } else {
+                    this.stagedFilePath = null;
+                    const pausedState: AppUpdateState = {
+                        ...base,
+                        phase: 'paused',
+                        installKind: asset.installKind,
+                        assetFilename: asset.filename,
+                        downloadedBytes: partBytes,
+                        totalBytes: asset.size,
+                        bytesPerSecond: 0,
+                        sha256: asset.sha256.toLowerCase(),
+                        verified: false,
+                        canAutoInstall: this.canAutoInstallKind(asset.installKind),
+                    };
+                    if (emit) this.publish(pausedState);
+                    else this.state = pausedState;
+                    return this.getState();
+                }
+            }
+        } catch {
+            // Partial inspection failure - fall through to available.
         }
 
         this.stagedFilePath = null;
@@ -428,6 +719,7 @@ export class AppUpdater {
             assetFilename: asset.filename,
             downloadedBytes: 0,
             totalBytes: asset.size,
+            bytesPerSecond: 0,
             sha256: asset.sha256.toLowerCase(),
             verified: false,
             canAutoInstall: this.canAutoInstallKind(asset.installKind),
@@ -630,13 +922,15 @@ export class AppUpdater {
         this.downloadInFlight = this.runDownload(manifest, asset).finally(() => {
             this.downloadInFlight = null;
             this.activeAbort = null;
+            this.abortIntent = null;
         });
         return this.downloadInFlight;
     }
 
     /**
-     * Start downloading in the background so IPC callers never hit RPC timeouts on
-     * slow connections; progress, verification, and completion stream via `appUpdateChanged`.
+     * Start or resume downloading in the background so IPC callers never hit RPC
+     * timeouts on slow connections; progress, retries, verification, and completion
+     * stream via `appUpdateChanged`.
      */
     async startDownload(): Promise<AppUpdateState> {
         await this.ensureCacheLoaded();
@@ -645,6 +939,9 @@ export class AppUpdater {
             const offlineState: AppUpdateState = {
                 ...this.state,
                 phase: 'error',
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
                 errorCode: 'offline',
                 error: 'Offline mode is enabled. Disable Offline mode to download updates.',
             };
@@ -662,19 +959,11 @@ export class AppUpdater {
         }
         const manifest = this.activeManifest;
         const asset = this.activeAsset;
-        this.downloadInFlight = this.runDownload(manifest, asset).finally(() => {
-            this.downloadInFlight = null;
-            this.activeAbort = null;
-        });
-        void this.downloadInFlight.catch(() => undefined);
-        return this.getState();
-    }
-
-    private async runDownload(manifest: UpdateManifest, asset: UpdateAsset): Promise<AppUpdateState> {
         if (!isAllowedUpdateUrl(asset.url, this.manifestUrl)) {
             const errState: AppUpdateState = {
                 ...this.state,
                 phase: 'error',
+                bytesPerSecond: 0,
                 errorCode: 'untrustedUrl',
                 error: 'Update asset URL is outside the trusted release host allowlist.',
             };
@@ -685,12 +974,118 @@ export class AppUpdater {
             const errState: AppUpdateState = {
                 ...this.state,
                 phase: 'error',
+                bytesPerSecond: 0,
                 errorCode: 'downloadFailed',
                 error: 'Update asset exceeds maximum supported size.',
             };
             this.publish(errState);
             return errState;
         }
+
+        // Transition synchronously so callers immediately observe `downloading` with
+        // any preserved `downloadedBytes` rather than a stale `paused` or `available` state.
+        this.publish({
+            ...this.state,
+            phase: 'downloading',
+            installKind: asset.installKind,
+            assetFilename: asset.filename,
+            downloadedBytes: Math.min(this.state.downloadedBytes, asset.size),
+            totalBytes: this.state.totalBytes ?? asset.size,
+            bytesPerSecond: 0,
+            retryAttempt: undefined,
+            maxRetries: undefined,
+            sha256: asset.sha256.toLowerCase(),
+            verified: false,
+            errorCode: undefined,
+            error: undefined,
+        });
+
+        this.downloadInFlight = this.runDownload(manifest, asset).finally(() => {
+            this.downloadInFlight = null;
+            this.activeAbort = null;
+            this.abortIntent = null;
+        });
+        void this.downloadInFlight.catch(() => undefined);
+        return this.getState();
+    }
+
+    private async readChunkWithStallTimeout(
+        reader: ReadableStreamDefaultReader<Uint8Array>,
+        attemptAbort: AbortController,
+        userSignal: AbortSignal,
+    ): Promise<ReadableStreamReadResult<Uint8Array>> {
+        let stalled = false;
+        const timer = setTimeout(() => {
+            stalled = true;
+            attemptAbort.abort(new ManagedDownloadError('Update download stalled waiting for data.', { retryable: true }));
+        }, this.stallTimeoutMs);
+        try {
+            return await reader.read();
+        } catch (err) {
+            if (stalled && !userSignal.aborted) {
+                throw new ManagedDownloadError('Update download stalled waiting for data.', { retryable: true });
+            }
+            throw err;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    private async persistPartialProgress(
+        manifest: UpdateManifest,
+        asset: UpdateAsset,
+        downloadedBytes: number,
+        etag?: string,
+        lastModified?: string,
+    ): Promise<void> {
+        if (downloadedBytes > 0) {
+            this.cache.partial = {
+                version: manifest.version,
+                filename: asset.filename,
+                sha256: asset.sha256.toLowerCase(),
+                size: asset.size,
+                installKind: asset.installKind,
+                ...(etag ? { etag } : {}),
+                ...(lastModified ? { lastModified } : {}),
+                downloadedBytes,
+            };
+        } else {
+            delete this.cache.partial;
+        }
+        await this.persistCache();
+    }
+
+    private async runDownload(manifest: UpdateManifest, asset: UpdateAsset): Promise<AppUpdateState> {
+        if (!isAllowedUpdateUrl(asset.url, this.manifestUrl)) {
+            const errState: AppUpdateState = {
+                ...this.state,
+                phase: 'error',
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
+                errorCode: 'untrustedUrl',
+                error: 'Update asset URL is outside the trusted release host allowlist.',
+            };
+            this.publish(errState);
+            return errState;
+        }
+        if (asset.size > MAX_DOWNLOAD_BYTES) {
+            const errState: AppUpdateState = {
+                ...this.state,
+                phase: 'error',
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
+                errorCode: 'downloadFailed',
+                error: 'Update asset exceeds maximum supported size.',
+            };
+            this.publish(errState);
+            return errState;
+        }
+
+        const userAbort = new AbortController();
+        this.activeAbort = userAbort;
+        this.abortIntent = null;
 
         await mkdir(this.stagingDir, { recursive: true });
         const finalPath = path.join(this.stagingDir, asset.filename);
@@ -699,6 +1094,9 @@ export class AppUpdater {
             const errState: AppUpdateState = {
                 ...this.state,
                 phase: 'error',
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
                 errorCode: 'downloadFailed',
                 error: 'Invalid update staging filename.',
             };
@@ -706,83 +1104,553 @@ export class AppUpdater {
             return errState;
         }
 
-        const abort = new AbortController();
-        this.activeAbort = abort;
+        let downloaded = 0;
+        let expectedTotal = asset.size;
+        let remoteEtag: string | undefined;
+        let remoteLastModified: string | undefined;
 
-        this.publish({
-            ...this.state,
-            phase: 'downloading',
-            installKind: asset.installKind,
-            assetFilename: asset.filename,
-            downloadedBytes: 0,
-            totalBytes: asset.size,
-            sha256: asset.sha256.toLowerCase(),
-            verified: false,
-            errorCode: undefined,
-            error: undefined,
-        });
-
-        let handle: Awaited<ReturnType<typeof open>> | null = null;
         try {
-            const res = await this.fetchWithRedirectGuard(asset.url, {}, abort.signal);
-            if (!res.ok || !res.body) {
-                await res.body?.cancel().catch(() => undefined);
-                throw new Error(`Update download failed (HTTP ${res.status}).`);
+            downloaded = await this.inspectPartialFile(manifest, asset);
+            if (downloaded > 0 && this.partialMatchesAsset(this.cache.partial, manifest, asset)) {
+                remoteEtag = this.cache.partial.etag;
+                remoteLastModified = this.cache.partial.lastModified;
+            }
+        } catch (err) {
+            const errState: AppUpdateState = {
+                ...this.state,
+                phase: 'error',
+                downloadedBytes: 0,
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
+                verified: false,
+                errorCode: 'downloadFailed',
+                error: (err instanceof Error ? err.message : String(err)).slice(0, 1000),
+            };
+            this.publish(errState);
+            return errState;
+        }
+
+        if (!userAbort.signal.aborted) {
+            this.publish({
+                ...this.state,
+                phase: 'downloading',
+                installKind: asset.installKind,
+                assetFilename: asset.filename,
+                downloadedBytes: downloaded,
+                totalBytes: expectedTotal,
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
+                sha256: asset.sha256.toLowerCase(),
+                verified: false,
+                errorCode: undefined,
+                error: undefined,
+            });
+        }
+
+        let consecutiveFailures = 0;
+        let totalAttempts = 0;
+        let verifyCompleted = false;
+
+        while (!verifyCompleted) {
+            if (userAbort.signal.aborted) break;
+            if (isOfflineMode()) {
+                await this.persistPartialProgress(manifest, asset, downloaded, remoteEtag, remoteLastModified);
+                const offlineState: AppUpdateState = {
+                    ...this.state,
+                    phase: 'error',
+                    downloadedBytes: downloaded,
+                    totalBytes: expectedTotal,
+                    bytesPerSecond: 0,
+                    retryAttempt: undefined,
+                    maxRetries: undefined,
+                    verified: false,
+                    errorCode: 'offline',
+                    error: 'Offline mode is enabled. Disable Offline mode to resume the update.',
+                };
+                this.publish(offlineState);
+                return offlineState;
             }
 
-            const contentLengthHeader = res.headers.get('content-length');
-            const totalBytes = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : asset.size;
-            const effectiveTotal = Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : asset.size;
-            if (effectiveTotal > MAX_DOWNLOAD_BYTES) {
-                await res.body.cancel().catch(() => undefined);
-                throw new Error('Update download exceeds maximum allowed size.');
+            if (downloaded === expectedTotal && expectedTotal > 0) {
+                verifyCompleted = true;
+                break;
             }
 
-            handle = await open(partPath, 'w', 0o600);
-            const hash = createHash('sha256');
-            let downloaded = 0;
-            let lastEmit = 0;
+            totalAttempts += 1;
+            const attemptAbort = new AbortController();
+            const onUserAbort = () => attemptAbort.abort(userAbort.signal.reason);
+            userAbort.signal.addEventListener('abort', onUserAbort, { once: true });
 
-            const reader = res.body.getReader();
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (!value || value.byteLength === 0) continue;
-                downloaded += value.byteLength;
-                if (downloaded > MAX_DOWNLOAD_BYTES) {
-                    await reader.cancel().catch(() => undefined);
-                    throw new Error('Update download exceeded safety size ceiling.');
+            let handle: Awaited<ReturnType<typeof open>> | null = null;
+            let connectTimedOut = false;
+            let connectTimer: ReturnType<typeof setTimeout> | null = null;
+            let bytesThisAttempt = 0;
+
+            try {
+                const headers: Record<string, string> = {};
+                if (downloaded > 0) {
+                    headers.Range = `bytes=${downloaded}-`;
+                    if (isStrongEtag(remoteEtag)) {
+                        headers['If-Range'] = remoteEtag;
+                    } else if (remoteLastModified) {
+                        headers['If-Range'] = remoteLastModified;
+                    }
                 }
-                hash.update(value);
-                await handle.write(value);
-                const tNow = this.now();
-                if (tNow - lastEmit >= PROGRESS_THROTTLE_MS) {
-                    lastEmit = tNow;
+
+                connectTimer = setTimeout(() => {
+                    connectTimedOut = true;
+                    attemptAbort.abort(new ManagedDownloadError('Timed out connecting to the update server.', { retryable: true }));
+                }, this.connectTimeoutMs);
+
+                let res: Response;
+                try {
+                    res = await this.fetchWithRedirectGuard(asset.url, headers, attemptAbort.signal);
+                } catch (err) {
+                    if (connectTimedOut && !userAbort.signal.aborted) {
+                        throw new ManagedDownloadError('Timed out connecting to the update server.', { retryable: true });
+                    }
+                    throw err;
+                } finally {
+                    if (connectTimer) {
+                        clearTimeout(connectTimer);
+                        connectTimer = null;
+                    }
+                }
+
+                if (res.status === 416 && downloaded > 0) {
+                    const totalFrom416 = parseUnsatisfiedRangeTotal(res.headers.get('content-range'));
+                    await res.body?.cancel().catch(() => undefined);
+                    if (totalFrom416 !== null && totalFrom416 === downloaded) {
+                        expectedTotal = totalFrom416;
+                        verifyCompleted = true;
+                        break;
+                    }
+                    await this.removePartialFileIfSafe(partPath);
+                    downloaded = 0;
+                    remoteEtag = undefined;
+                    remoteLastModified = undefined;
+                    await this.persistPartialProgress(manifest, asset, 0);
+                    if (totalAttempts >= this.maxTotalAttempts) {
+                        throw new ManagedDownloadError('Update server rejected the resume range (HTTP 416).', {
+                            retryable: false,
+                            code: 'downloadFailed',
+                        });
+                    }
+                    continue;
+                }
+
+                if (!res.ok) {
+                    const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'), this.retryMaxDelayMs);
+                    await res.body?.cancel().catch(() => undefined);
+                    if (isRetryableHttpStatus(res.status)) {
+                        throw new ManagedDownloadError(`Update server temporarily unavailable (HTTP ${res.status}).`, {
+                            retryable: true,
+                            retryAfterMs,
+                        });
+                    }
+                    throw new ManagedDownloadError(`Update download failed (HTTP ${res.status}).`, {
+                        retryable: false,
+                        code: 'downloadFailed',
+                    });
+                }
+
+                if (!res.body) {
+                    throw new ManagedDownloadError('Update download response had an empty body.', { retryable: true });
+                }
+
+                const respEtag = normalizeEtag(res.headers.get('etag'));
+                const respLastMod = normalizeLastModified(res.headers.get('last-modified'));
+                if (respEtag) remoteEtag = respEtag;
+                if (respLastMod) remoteLastModified = respLastMod;
+
+                const responseContentLength = parsePositiveHeaderLength(res.headers.get('content-length'));
+                let isPartial = false;
+                let rangeEnd: number | null = null;
+                let attemptStartOffset = 0;
+
+                if (res.status === 206 && downloaded > 0) {
+                    const contentRange = parseContentRange(res.headers.get('content-range'));
+                    if (contentRange && contentRange.start === downloaded) {
+                        isPartial = true;
+                        rangeEnd = contentRange.end;
+                        attemptStartOffset = downloaded;
+                        if (contentRange.total !== null) {
+                            if (contentRange.total > MAX_DOWNLOAD_BYTES) {
+                                await res.body.cancel().catch(() => undefined);
+                                throw new ManagedDownloadError('Update download exceeds maximum allowed size.', {
+                                    retryable: false,
+                                    code: 'downloadFailed',
+                                });
+                            }
+                            expectedTotal = contentRange.total;
+                        } else if (responseContentLength !== null) {
+                            const inferredTotal = downloaded + responseContentLength;
+                            if (inferredTotal > MAX_DOWNLOAD_BYTES) {
+                                await res.body.cancel().catch(() => undefined);
+                                throw new ManagedDownloadError('Update download exceeds maximum allowed size.', {
+                                    retryable: false,
+                                    code: 'downloadFailed',
+                                });
+                            }
+                            expectedTotal = Math.max(expectedTotal, inferredTotal);
+                        }
+                    } else {
+                        // Server returned a malformed or misaligned 206; reset safely instead of corrupting the file.
+                        await res.body.cancel().catch(() => undefined);
+                        await this.removePartialFileIfSafe(partPath);
+                        downloaded = 0;
+                        remoteEtag = undefined;
+                        remoteLastModified = undefined;
+                        await this.persistPartialProgress(manifest, asset, 0);
+                        if (totalAttempts >= this.maxTotalAttempts) {
+                            throw new ManagedDownloadError('Update server returned an invalid byte range.', {
+                                retryable: false,
+                                code: 'downloadFailed',
+                            });
+                        }
+                        continue;
+                    }
+                } else {
+                    // Fresh transfer (or server ignored Range and returned full 200 OK).
+                    isPartial = false;
+                    downloaded = 0;
+                    attemptStartOffset = 0;
+                    if (responseContentLength !== null && responseContentLength > 0) {
+                        if (responseContentLength > MAX_DOWNLOAD_BYTES) {
+                            await res.body.cancel().catch(() => undefined);
+                            throw new ManagedDownloadError('Update download exceeds maximum allowed size.', {
+                                retryable: false,
+                                code: 'downloadFailed',
+                            });
+                        }
+                        expectedTotal = responseContentLength;
+                    } else {
+                        expectedTotal = asset.size;
+                    }
+                }
+
+                // Verify staging target is still a regular file (never a symlink) before opening.
+                const preInfo = await lstat(partPath).catch(() => null);
+                if (preInfo && (preInfo.isSymbolicLink() || !preInfo.isFile())) {
+                    await res.body.cancel().catch(() => undefined);
+                    throw new ManagedDownloadError('Refused to write update into an unsafe staging path.', {
+                        retryable: false,
+                        code: 'downloadFailed',
+                    });
+                }
+
+                if (isPartial) {
+                    handle = await open(partPath, 'r+', 0o600);
+                    await handle.truncate(downloaded);
+                } else {
+                    handle = await open(partPath, 'w', 0o600);
+                }
+
+                // Clear any previous retry banner as soon as the server responds cleanly.
+                if (this.state.retryAttempt !== undefined || this.state.downloadedBytes !== downloaded) {
                     this.publish({
                         ...this.state,
                         phase: 'downloading',
                         downloadedBytes: downloaded,
-                        totalBytes: effectiveTotal,
+                        totalBytes: expectedTotal,
+                        bytesPerSecond: 0,
+                        retryAttempt: undefined,
+                        maxRetries: undefined,
                     });
                 }
+
+                let lastEmit = 0;
+                let windowStart = this.now();
+                let windowBytes = 0;
+                let smoothedBps = 0;
+
+                const reader = res.body.getReader();
+                try {
+                    while (true) {
+                        const { done, value } = await this.readChunkWithStallTimeout(reader, attemptAbort, userAbort.signal);
+                        if (done) break;
+                        if (!value || value.byteLength === 0) continue;
+
+                        if (downloaded + value.byteLength > MAX_DOWNLOAD_BYTES) {
+                            await reader.cancel().catch(() => undefined);
+                            throw new ManagedDownloadError('Update download exceeded safety size ceiling.', {
+                                retryable: false,
+                                code: 'downloadFailed',
+                            });
+                        }
+
+                        let offset = 0;
+                        while (offset < value.byteLength) {
+                            const { bytesWritten } = await handle.write(
+                                value,
+                                offset,
+                                value.byteLength - offset,
+                                downloaded + offset,
+                            );
+                            if (bytesWritten <= 0) {
+                                throw new ManagedDownloadError('Short write while saving update file.', {
+                                    retryable: false,
+                                    code: 'downloadFailed',
+                                });
+                            }
+                            offset += bytesWritten;
+                        }
+
+                        downloaded += value.byteLength;
+                        bytesThisAttempt += value.byteLength;
+                        windowBytes += value.byteLength;
+                        // Forward progress proves the link is alive - reset consecutive failure budget.
+                        consecutiveFailures = 0;
+
+                        const tNow = this.now();
+                        const elapsedMs = tNow - windowStart;
+                        if (elapsedMs >= 250) {
+                            const instantBps = (windowBytes * 1000) / elapsedMs;
+                            smoothedBps = smoothedBps > 0 ? Math.round(smoothedBps * 0.65 + instantBps * 0.35) : Math.round(instantBps);
+                            windowStart = tNow;
+                            windowBytes = 0;
+                        }
+
+                        if (tNow - lastEmit >= PROGRESS_THROTTLE_MS) {
+                            lastEmit = tNow;
+                            this.publish({
+                                ...this.state,
+                                phase: 'downloading',
+                                downloadedBytes: downloaded,
+                                totalBytes: expectedTotal,
+                                bytesPerSecond: smoothedBps,
+                                retryAttempt: undefined,
+                                maxRetries: undefined,
+                            });
+                        }
+                    }
+                } finally {
+                    reader.releaseLock();
+                }
+
+                await handle.close();
+                handle = null;
+
+                await this.persistPartialProgress(manifest, asset, downloaded, remoteEtag, remoteLastModified);
+
+                // Detect mid-stream truncation (TCP FIN before response Content-Length/Content-Range finished).
+                const expectedAttemptBytes = responseContentLength
+                    ?? (rangeEnd !== null ? (rangeEnd - attemptStartOffset + 1) : null);
+                if (expectedAttemptBytes !== null && bytesThisAttempt < expectedAttemptBytes) {
+                    throw new ManagedDownloadError('Connection closed before the update finished downloading.', {
+                        retryable: true,
+                    });
+                }
+
+                // If the CDN served a bounded range chunk (end + 1 < total), seamlessly fetch the next slice.
+                if (isPartial && rangeEnd !== null && rangeEnd + 1 < expectedTotal) {
+                    if (totalAttempts >= this.maxTotalAttempts) {
+                        throw new ManagedDownloadError('Exceeded maximum resume segments while downloading update.', {
+                            retryable: false,
+                            code: 'downloadFailed',
+                        });
+                    }
+                    continue;
+                }
+
+                verifyCompleted = true;
+                break;
+            } catch (err) {
+                if (connectTimer) {
+                    clearTimeout(connectTimer);
+                    connectTimer = null;
+                }
+                if (handle) {
+                    await handle.close().catch(() => undefined);
+                    handle = null;
+                }
+
+                if (userAbort.signal.aborted) {
+                    break;
+                }
+
+                if (isOfflineMode()) {
+                    await this.persistPartialProgress(manifest, asset, downloaded, remoteEtag, remoteLastModified);
+                    const offlineState: AppUpdateState = {
+                        ...this.state,
+                        phase: 'error',
+                        downloadedBytes: downloaded,
+                        totalBytes: expectedTotal,
+                        bytesPerSecond: 0,
+                        retryAttempt: undefined,
+                        maxRetries: undefined,
+                        verified: false,
+                        errorCode: 'offline',
+                        error: 'Offline mode is enabled. Disable Offline mode to resume the update.',
+                    };
+                    this.publish(offlineState);
+                    return offlineState;
+                }
+
+                const code = (err as { code?: string })?.code;
+                const isUntrusted = code === 'untrustedUrl';
+                const isExplicitFatal = err instanceof ManagedDownloadError && !err.retryable;
+
+                if (isUntrusted || isExplicitFatal) {
+                    // Only preserve partial progress if the error isn't a security/path violation.
+                    if (isUntrusted) {
+                        await this.persistPartialProgress(manifest, asset, downloaded, remoteEtag, remoteLastModified);
+                    }
+                    const errState: AppUpdateState = {
+                        ...this.state,
+                        phase: 'error',
+                        downloadedBytes: downloaded,
+                        totalBytes: expectedTotal,
+                        bytesPerSecond: 0,
+                        retryAttempt: undefined,
+                        maxRetries: undefined,
+                        verified: false,
+                        errorCode: isUntrusted ? 'untrustedUrl' : 'downloadFailed',
+                        error: (err instanceof Error ? err.message : String(err)).slice(0, 1000),
+                    };
+                    this.publish(errState);
+                    return errState;
+                }
+
+                // Transient network error, socket reset, stall, or mid-stream truncation:
+                // persist progress so nothing is lost and retry with backoff.
+                await this.persistPartialProgress(manifest, asset, downloaded, remoteEtag, remoteLastModified);
+                if (bytesThisAttempt > 0) {
+                    consecutiveFailures = 0;
+                } else {
+                    consecutiveFailures += 1;
+                }
+
+                if (consecutiveFailures > this.maxConsecutiveRetries || totalAttempts >= this.maxTotalAttempts) {
+                    const errState: AppUpdateState = {
+                        ...this.state,
+                        phase: 'error',
+                        downloadedBytes: downloaded,
+                        totalBytes: expectedTotal,
+                        bytesPerSecond: 0,
+                        retryAttempt: undefined,
+                        maxRetries: undefined,
+                        verified: false,
+                        errorCode: 'downloadFailed',
+                        error: (err instanceof Error ? err.message : String(err)).slice(0, 1000),
+                    };
+                    this.publish(errState);
+                    return errState;
+                }
+
+                const retryAfterMs = err instanceof ManagedDownloadError ? err.retryAfterMs : undefined;
+                const backoffMs = retryAfterMs ?? (
+                    consecutiveFailures === 0
+                        ? Math.min(this.retryBaseDelayMs, 250)
+                        : Math.min(
+                            this.retryMaxDelayMs,
+                            this.retryBaseDelayMs * (2 ** (consecutiveFailures - 1)),
+                        )
+                );
+
+                this.publish({
+                    ...this.state,
+                    phase: 'downloading',
+                    downloadedBytes: downloaded,
+                    totalBytes: expectedTotal,
+                    bytesPerSecond: 0,
+                    retryAttempt: Math.max(1, consecutiveFailures),
+                    maxRetries: this.maxConsecutiveRetries,
+                });
+
+                try {
+                    await sleepAbortable(backoffMs, userAbort.signal);
+                } catch {
+                    // User paused or cancelled during backoff sleep.
+                    break;
+                }
+            } finally {
+                userAbort.signal.removeEventListener('abort', onUserAbort);
             }
-            await handle.close();
-            handle = null;
+        }
 
-            this.publish({
+        if (userAbort.signal.aborted) {
+            if (this.abortIntent === 'cancel') {
+                await this.removePartialFileIfSafe(partPath);
+                await this.persistPartialProgress(manifest, asset, 0);
+                const cancelledState: AppUpdateState = {
+                    ...this.state,
+                    phase: 'available',
+                    downloadedBytes: 0,
+                    totalBytes: asset.size,
+                    bytesPerSecond: 0,
+                    retryAttempt: undefined,
+                    maxRetries: undefined,
+                    verified: false,
+                    errorCode: undefined,
+                    error: undefined,
+                };
+                this.publish(cancelledState);
+                return cancelledState;
+            }
+
+            // Pause: keep the partial file intact on disk so the next click resumes from `downloaded`.
+            if (downloaded > 0) {
+                await this.persistPartialProgress(manifest, asset, downloaded, remoteEtag, remoteLastModified);
+                const pausedState: AppUpdateState = {
+                    ...this.state,
+                    phase: 'paused',
+                    downloadedBytes: downloaded,
+                    totalBytes: expectedTotal,
+                    bytesPerSecond: 0,
+                    retryAttempt: undefined,
+                    maxRetries: undefined,
+                    verified: false,
+                    errorCode: undefined,
+                    error: undefined,
+                };
+                this.publish(pausedState);
+                return pausedState;
+            }
+
+            await this.removePartialFileIfSafe(partPath);
+            await this.persistPartialProgress(manifest, asset, 0);
+            const resetState: AppUpdateState = {
                 ...this.state,
-                phase: 'verifying',
-                downloadedBytes: downloaded,
-                totalBytes: effectiveTotal,
-            });
+                phase: 'available',
+                downloadedBytes: 0,
+                totalBytes: asset.size,
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
+                verified: false,
+                errorCode: undefined,
+                error: undefined,
+            };
+            this.publish(resetState);
+            return resetState;
+        }
 
-            const actualDigest = hash.digest('hex');
+        this.publish({
+            ...this.state,
+            phase: 'verifying',
+            downloadedBytes: downloaded,
+            totalBytes: expectedTotal,
+            bytesPerSecond: 0,
+            retryAttempt: undefined,
+            maxRetries: undefined,
+        });
+
+        try {
+            const actualDigest = await sha256File(partPath);
             if (!digestsMatch(actualDigest, asset.sha256)) {
-                await rm(partPath, { force: true }).catch(() => undefined);
+                await this.removePartialFileIfSafe(partPath);
+                await this.persistPartialProgress(manifest, asset, 0);
                 const errState: AppUpdateState = {
                     ...this.state,
                     phase: 'error',
                     downloadedBytes: 0,
+                    totalBytes: asset.size,
+                    bytesPerSecond: 0,
+                    retryAttempt: undefined,
+                    maxRetries: undefined,
                     verified: false,
                     errorCode: 'checksumMismatch',
                     error: 'SHA-256 verification failed. The downloaded file was discarded for your safety.',
@@ -791,7 +1659,7 @@ export class AppUpdater {
                 return errState;
             }
 
-            await rename(partPath, finalPath);
+            await renameWithRetry(partPath, finalPath);
             if (asset.installKind === 'appimage') {
                 await chmod(finalPath, 0o755).catch(() => undefined);
             }
@@ -804,6 +1672,7 @@ export class AppUpdater {
                 size: downloaded,
                 installKind: asset.installKind,
             };
+            delete this.cache.partial;
             await this.persistCache();
 
             const readyState: AppUpdateState = {
@@ -813,6 +1682,9 @@ export class AppUpdater {
                 assetFilename: asset.filename,
                 downloadedBytes: downloaded,
                 totalBytes: downloaded,
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
                 sha256: asset.sha256.toLowerCase(),
                 verified: true,
                 canAutoInstall: this.canAutoInstallKind(asset.installKind),
@@ -822,31 +1694,16 @@ export class AppUpdater {
             this.publish(readyState);
             return readyState;
         } catch (err) {
-            if (handle) await handle.close().catch(() => undefined);
-            await rm(partPath, { force: true }).catch(() => undefined);
-
-            const isAborted = abort.signal.aborted
-                || (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message)));
-            if (isAborted) {
-                const cancelledState: AppUpdateState = {
-                    ...this.state,
-                    phase: 'available',
-                    downloadedBytes: 0,
-                    verified: false,
-                    errorCode: undefined,
-                    error: undefined,
-                };
-                this.publish(cancelledState);
-                return cancelledState;
-            }
-
-            const code = (err as { code?: string })?.code;
             const errState: AppUpdateState = {
                 ...this.state,
                 phase: 'error',
-                downloadedBytes: 0,
+                downloadedBytes: downloaded,
+                totalBytes: expectedTotal,
+                bytesPerSecond: 0,
+                retryAttempt: undefined,
+                maxRetries: undefined,
                 verified: false,
-                errorCode: code === 'untrustedUrl' ? 'untrustedUrl' : 'downloadFailed',
+                errorCode: 'downloadFailed',
                 error: (err instanceof Error ? err.message : String(err)).slice(0, 1000),
             };
             this.publish(errState);
@@ -854,12 +1711,48 @@ export class AppUpdater {
         }
     }
 
-    cancel(): AppUpdateState {
+    /**
+     * Pause an in-flight download without discarding the partial file on disk.
+     * Calling `download()` / `startDownload()` later resumes via HTTP Range.
+     */
+    async pause(): Promise<AppUpdateState> {
         if (this.activeAbort) {
+            this.abortIntent = 'pause';
             this.activeAbort.abort();
             this.activeAbort = null;
         }
-        return { ...this.state };
+        if (this.downloadInFlight) {
+            await this.downloadInFlight.catch(() => undefined);
+            return this.getState();
+        }
+        await this.ensureCacheLoaded();
+        return this.getState();
+    }
+
+    /**
+     * Cancel an active or paused download and discard any partial staging file.
+     */
+    async cancel(): Promise<AppUpdateState> {
+        if (this.activeAbort) {
+            this.abortIntent = 'cancel';
+            this.activeAbort.abort();
+            this.activeAbort = null;
+        }
+        if (this.downloadInFlight) {
+            await this.downloadInFlight.catch(() => undefined);
+            return this.getState();
+        }
+        await this.ensureCacheLoaded();
+        if (this.activeManifest && this.activeAsset) {
+            const partPath = path.join(this.stagingDir, `${this.activeAsset.filename}.part`);
+            await this.removePartialFileIfSafe(partPath);
+            delete this.cache.partial;
+            await this.persistCache();
+            if (this.state.phase === 'paused' || this.state.phase === 'error') {
+                return this.reconcileManifest(this.activeManifest, this.cache.checkedAt, true);
+            }
+        }
+        return this.getState();
     }
 
     /**

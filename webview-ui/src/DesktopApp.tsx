@@ -1537,8 +1537,16 @@ function App() {
         const phase = appUpdateState.phase;
         if (phase === 'checking' || phase === 'verifying' || phase === 'installing') return;
 
-        if (phase === 'available') {
-            if (appUpdateState.errorCode === 'noPlatformAsset') {
+        const canResumeFromError = phase === 'error'
+            && appUpdateState.errorCode !== 'offline'
+            && appUpdateState.errorCode !== 'untrustedUrl'
+            && appUpdateState.errorCode !== 'invalidManifest'
+            && appUpdateState.errorCode !== 'noPlatformAsset'
+            && Boolean(appUpdateState.latestVersion && appUpdateState.assetFilename)
+            && (appUpdateState.downloadedBytes > 0 || appUpdateState.errorCode === 'downloadFailed' || appUpdateState.errorCode === 'checksumMismatch');
+
+        if (phase === 'available' || phase === 'paused' || canResumeFromError) {
+            if (phase === 'available' && appUpdateState.errorCode === 'noPlatformAsset') {
                 void window.workspace.openExternalUrl(appUpdateState.releaseUrl || XRATU_RELEASES_URL);
                 return;
             }
@@ -1548,8 +1556,10 @@ function App() {
                     if (res.state.phase === 'error') {
                         const msg = res.state.errorCode === 'checksumMismatch'
                             ? labels.updatesChecksumError
-                            : (res.state.error || labels.updatesStatusIdle);
-                        notify(msg, 'error');
+                            : res.state.errorCode === 'offline'
+                                ? labels.updatesOfflineError
+                                : (res.state.error || labels.updatesStatusIdle);
+                        notify(msg, res.state.errorCode === 'offline' ? 'warning' : 'error');
                     }
                 }
             }).catch(() => undefined);
@@ -1557,7 +1567,7 @@ function App() {
         }
 
         if (phase === 'downloading') {
-            void window.workspace.cancelAppUpdate().then((res) => {
+            void window.workspace.pauseAppUpdate().then((res) => {
                 if (res.status === 'appUpdateState') setAppUpdateState(res.state);
             }).catch(() => undefined);
             return;
@@ -1593,10 +1603,17 @@ function App() {
             }
         }).catch(() => undefined);
     }, [
-        appUpdateState.errorCode, appUpdateState.phase, appUpdateState.releaseUrl,
+        appUpdateState.assetFilename, appUpdateState.downloadedBytes, appUpdateState.errorCode,
+        appUpdateState.latestVersion, appUpdateState.phase, appUpdateState.releaseUrl,
         labels.updatesChecksumError, labels.updatesOfflineError, labels.updatesOpenedToast,
         labels.updatesRevealedToast, labels.updatesStatusIdle, labels.updatesStatusUpToDate, notify,
     ]);
+
+    const handleDiscardAppUpdate = useCallback(() => {
+        void window.workspace.cancelAppUpdate().then((res) => {
+            if (res.status === 'appUpdateState') setAppUpdateState(res.state);
+        }).catch(() => undefined);
+    }, []);
 
     const activeTitle = activeThread?.projectId === selected?.id ? activeThread?.title : null;
     const runningBackgroundCount = backgroundJobs.filter((job) => job.running).length;
@@ -1833,6 +1850,7 @@ function App() {
                 }}
                 onNotify={notify}
                 onCheckUpdates={handleAppUpdateAction}
+                onDiscardUpdate={handleDiscardAppUpdate}
                 appUpdateState={appUpdateState}
                 prCount={activePrView?.links.length ?? 0}
                 downloadCount={downloads.length}

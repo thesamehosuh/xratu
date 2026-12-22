@@ -9562,13 +9562,15 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 .xratu-update-rail-btn.is-available,
 .xratu-update-rail-btn.is-ready,
 .xratu-update-rail-btn.is-downloading,
+.xratu-update-rail-btn.is-paused,
 .xratu-update-rail-btn.is-installing {
   color: var(--surface-accent);
 }
 
 .xratu-update-rail-btn.is-available:hover:not(:disabled),
 .xratu-update-rail-btn.is-ready:hover:not(:disabled),
-.xratu-update-rail-btn.is-downloading:hover:not(:disabled) {
+.xratu-update-rail-btn.is-downloading:hover:not(:disabled),
+.xratu-update-rail-btn.is-paused:hover:not(:disabled) {
   background: color-mix(in srgb, var(--surface-accent) 14%, transparent);
   color: var(--surface-accent);
 }
@@ -9630,6 +9632,14 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 
 .xratu-update-ring.is-ready .xratu-update-ring-arc {
   animation: xratu-update-ready-pulse 2.4s ease-in-out infinite;
+}
+
+.xratu-update-ring.is-paused .xratu-update-ring-arc {
+  opacity: 0.65;
+}
+
+.xratu-update-ring.is-error .xratu-update-ring-arc {
+  stroke: var(--vscode-errorForeground, #e09690);
 }
 
 .xratu-update-spin {
@@ -9767,6 +9777,14 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   border-radius: 999px;
   background: var(--surface-accent);
   transition: inline-size 160ms ease-out;
+}
+
+.xratu-update-popover-bar-fill.is-paused {
+  opacity: 0.58;
+}
+
+.xratu-update-popover-bar-fill.is-error {
+  background: var(--vscode-errorForeground, #e09690);
 }
 
 .xratu-update-popover-bytes {

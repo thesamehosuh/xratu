@@ -57,7 +57,7 @@ import {
     createApiTokenCmd, getExternalApiStateCmd, revokeApiTokenCmd, saveExternalApiConfigCmd,
 } from '../shared/api-contracts';
 import {
-    cancelAppUpdateCmd, checkAppUpdatesCmd, downloadAppUpdateCmd, getAppUpdateStateCmd,
+    cancelAppUpdateCmd, checkAppUpdatesCmd, downloadAppUpdateCmd, getAppUpdateStateCmd, pauseAppUpdateCmd,
 } from '../shared/updater-contracts';
 import { historyCommit, historyList, historyRead } from '../shared/history-import';
 import { contextBridge, ipcRenderer } from 'electron';
@@ -413,6 +413,8 @@ const bridge: WorkspaceBridge = {
         })),
     downloadAppUpdate: () => invoke(channels.downloadAppUpdate,
         downloadAppUpdateCmd.parse({ type: 'downloadAppUpdate' })),
+    pauseAppUpdate: () => invoke(channels.pauseAppUpdate,
+        pauseAppUpdateCmd.parse({ type: 'pauseAppUpdate' })),
     cancelAppUpdate: () => invoke(channels.cancelAppUpdate,
         cancelAppUpdateCmd.parse({ type: 'cancelAppUpdate' })),
     installAppUpdate: () => invoke(channels.installAppUpdate),

@@ -525,6 +525,7 @@ export const channels = {
     getAppUpdateState: 'workspace:get-app-update-state',
     checkAppUpdates: 'workspace:check-app-updates',
     downloadAppUpdate: 'workspace:download-app-update',
+    pauseAppUpdate: 'workspace:pause-app-update',
     cancelAppUpdate: 'workspace:cancel-app-update',
     installAppUpdate: 'workspace:install-app-update',
     requestOpen: 'workspace:request-open',
@@ -723,6 +724,7 @@ export interface WorkspaceBridge {
     getAppUpdateState(): Promise<BridgeReply>;
     checkAppUpdates(force?: boolean, silent?: boolean): Promise<BridgeReply>;
     downloadAppUpdate(): Promise<BridgeReply>;
+    pauseAppUpdate(): Promise<BridgeReply>;
     cancelAppUpdate(): Promise<BridgeReply>;
     installAppUpdate(): Promise<BridgeReply>;
     onOpenRequested(listener: () => void): () => void;

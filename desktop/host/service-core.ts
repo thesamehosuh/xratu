@@ -677,8 +677,8 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
         schedulerManager.shutdown();
         prManager.shutdown();
         downloadManager.shutdown();
-        appUpdater.cancel();
         await Promise.all([
+            appUpdater.pause().catch(() => undefined),
             externalApiServer.stop(),
             oauthManager.shutdown(),
             threads.shutdown(),
@@ -1761,8 +1761,11 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
     if (command.type === 'downloadAppUpdate') {
         return { status: 'appUpdateState', state: await appUpdater.startDownload() };
     }
+    if (command.type === 'pauseAppUpdate') {
+        return { status: 'appUpdateState', state: await appUpdater.pause() };
+    }
     if (command.type === 'cancelAppUpdate') {
-        return { status: 'appUpdateState', state: appUpdater.cancel() };
+        return { status: 'appUpdateState', state: await appUpdater.cancel() };
     }
     if (command.type === 'prepareAppUpdateInstall') {
         const plan = await appUpdater.prepareInstall();

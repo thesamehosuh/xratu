@@ -12,6 +12,7 @@ import {
     AppUpdater,
     buildCleanAppImageRelaunchEnv,
     isAllowedUpdateUrl,
+    parseContentRange,
     PASSIVE_CHECK_COOLDOWN_MS,
     swapAppImageAtomic,
 } from '../host/app-updater';
@@ -507,4 +508,449 @@ test('scripts/generate-release-notes.mjs produces T3-style summary and folded fu
     assert.doesNotMatch(summary, /<details>/);
     assert.match(full, /<details>\s*<summary>Full changelog<\/summary>/);
     assert.match(full, /compare\/v0\.1\.0\.\.\.v0\.1\.1/);
+});
+
+test('parseContentRange validates RFC 9110 byte ranges and rejects malformed headers', () => {
+    assert.deepEqual(parseContentRange('bytes 1024-4095/8192'), { start: 1024, end: 4095, total: 8192 });
+    assert.deepEqual(parseContentRange('bytes 0-0/*'), { start: 0, end: 0, total: null });
+    assert.equal(parseContentRange('bytes */8192'), null);
+    assert.equal(parseContentRange('bytes 500-400/1000'), null);
+    assert.equal(parseContentRange('bytes 0-1000/1000'), null);
+    assert.equal(parseContentRange('items 0-5/10'), null);
+    assert.equal(parseContentRange(null), null);
+});
+
+test('AppUpdater pause/resume uses HTTP Range, survives app restart, and supports explicit cancel while paused', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-updater-resume-'));
+    t.after(async () => {
+        applyNetworkConfig(defaultNetworkConfig);
+        await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const payload = Buffer.alloc(64 * 1024);
+    for (let i = 0; i < payload.byteLength; i += 1) {
+        payload[i] = (i * 31 + 17) & 0xff;
+    }
+    const goodHash = sha256Hex(payload);
+    const filename = 'xratu-0.3.0-linux-x64.AppImage';
+    const assetEtag = '"asset-v0.3.0-strong"';
+    const seenRanges: Array<string | undefined> = [];
+    const seenIfRanges: Array<string | undefined> = [];
+    let holdAfterFirstChunk = true;
+    let firstChunkSent!: () => void;
+    const firstChunkPromise = new Promise<void>((resolve) => { firstChunkSent = resolve; });
+
+    const server = http.createServer((req, res) => {
+        const urlPath = req.url ?? '/';
+        const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+        if (urlPath === '/latest.json') {
+            res.writeHead(200, { 'Content-Type': 'application/json', ETag: '"manifest-0.3.0"' });
+            res.end(JSON.stringify({
+                schemaVersion: 1,
+                version: '0.3.0',
+                tag: 'v0.3.0',
+                publishedAt: '2026-12-15T10:00:00Z',
+                releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.3.0',
+                notes: 'Resumable downloads.',
+                assets: {
+                    'linux-x64-appimage': {
+                        filename,
+                        url: `${origin}/assets/${filename}`,
+                        sha256: goodHash,
+                        size: payload.byteLength,
+                        installKind: 'appimage',
+                    },
+                },
+            }));
+            return;
+        }
+
+        if (urlPath === `/assets/${filename}`) {
+            const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+            const ifRangeHeader = typeof req.headers['if-range'] === 'string' ? req.headers['if-range'] : undefined;
+            seenRanges.push(rangeHeader);
+            seenIfRanges.push(ifRangeHeader);
+
+            let start = 0;
+            if (rangeHeader) {
+                const m = /^bytes=(\d+)-$/i.exec(rangeHeader);
+                if (m) start = Number.parseInt(m[1], 10);
+            }
+
+            if (start > 0 && (!ifRangeHeader || ifRangeHeader === assetEtag)) {
+                const slice = payload.subarray(start);
+                res.writeHead(206, {
+                    'Content-Length': String(slice.byteLength),
+                    'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+                    'Accept-Ranges': 'bytes',
+                    ETag: assetEtag,
+                });
+                res.end(slice);
+                return;
+            }
+
+            res.writeHead(200, {
+                'Content-Length': String(payload.byteLength),
+                'Accept-Ranges': 'bytes',
+                ETag: assetEtag,
+            });
+            res.write(payload.subarray(0, 16 * 1024), () => {
+                if (holdAfterFirstChunk) firstChunkSent();
+            });
+            if (holdAfterFirstChunk) {
+                const timer = setTimeout(() => {
+                    res.end(payload.subarray(16 * 1024));
+                }, 10_000);
+                req.on('close', () => clearTimeout(timer));
+                return;
+            }
+            res.end(payload.subarray(16 * 1024));
+            return;
+        }
+
+        res.writeHead(404);
+        res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const port = (server.address() as AddressInfo).port;
+    const manifestUrl = `http://127.0.0.1:${port}/latest.json`;
+    const dataDir = path.join(tmpDir, 'profile');
+    const fakeEnv = { APPIMAGE: path.join(tmpDir, 'Xratu.AppImage') };
+    applyNetworkConfig({ ...defaultNetworkConfig, offline: false });
+
+    const updater = new AppUpdater(dataDir, () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: fakeEnv,
+        retryBaseDelayMs: 10,
+        retryMaxDelayMs: 30,
+    });
+
+    const checked = await updater.check({ force: true, silent: false });
+    assert.equal(checked.phase, 'available');
+
+    // Start downloading, wait for first 16 KiB chunk to flush, then pause.
+    const dlPromise = updater.download();
+    await firstChunkPromise;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const paused = await updater.pause();
+    const dlResult = await dlPromise;
+
+    assert.equal(paused.phase, 'paused');
+    assert.equal(dlResult.phase, 'paused');
+    assert.equal(paused.downloadedBytes, 16 * 1024);
+    assert.equal(paused.totalBytes, payload.byteLength);
+
+    const partPath = path.join(dataDir, 'updates', 'staging', `${filename}.part`);
+    assert.equal((await stat(partPath)).size, 16 * 1024, '.part file must stay on disk when paused');
+
+    // Simulate app restart: new AppUpdater restores paused state from disk + cache.
+    const restarted = new AppUpdater(dataDir, () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: fakeEnv,
+        retryBaseDelayMs: 10,
+        retryMaxDelayMs: 30,
+    });
+    const restored = await restarted.getState();
+    assert.equal(restored.phase, 'paused');
+    assert.equal(restored.downloadedBytes, 16 * 1024);
+    assert.equal(restored.totalBytes, payload.byteLength);
+
+    // Resume from the restarted instance - must request Range: bytes=16384- with If-Range.
+    holdAfterFirstChunk = false;
+    const resumed = await restarted.download();
+    assert.equal(resumed.phase, 'ready');
+    assert.equal(resumed.verified, true);
+    assert.equal(resumed.sha256, goodHash);
+    assert.equal(seenRanges[0], undefined);
+    assert.equal(seenRanges[1], `bytes=${16 * 1024}-`);
+    assert.equal(seenIfRanges[1], assetEtag);
+
+    // Explicit cancel while paused removes `.part` and returns to `available` at 0 bytes.
+    const dataDir2 = path.join(tmpDir, 'profile-cancel-paused');
+    let chunk2Sent!: () => void;
+    const chunk2Promise = new Promise<void>((resolve) => { chunk2Sent = resolve; });
+    holdAfterFirstChunk = true;
+    firstChunkSent = chunk2Sent;
+
+    const updater2 = new AppUpdater(dataDir2, () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'linux',
+        arch: 'x64',
+        env: fakeEnv,
+    });
+    await updater2.check({ force: true, silent: false });
+    const dl2 = updater2.download();
+    await chunk2Promise;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const paused2 = await updater2.pause();
+    await dl2;
+    assert.equal(paused2.phase, 'paused');
+    assert.equal(paused2.downloadedBytes, 16 * 1024);
+
+    const discarded = await updater2.cancel();
+    assert.equal(discarded.phase, 'available');
+    assert.equal(discarded.downloadedBytes, 0);
+    const leftFiles = await readdir(path.join(dataDir2, 'updates', 'staging')).catch(() => []);
+    assert.equal(leftFiles.length, 0, 'cancel() while paused must remove .part');
+});
+
+test('AppUpdater recovers automatically from weak connections: repeated mid-stream drops, stalls, 503s, retry exhaustion preserving .part, and 200 fallback', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-updater-flaky-'));
+    t.after(async () => {
+        applyNetworkConfig(defaultNetworkConfig);
+        await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const payload = Buffer.alloc(40 * 1024);
+    for (let i = 0; i < payload.byteLength; i += 1) {
+        payload[i] = (i * 13 + 7) & 0xff;
+    }
+    const goodHash = sha256Hex(payload);
+    const filename = 'xratu-0.4.0-win-x64.exe';
+
+    type ServerMode = 'flaky' | 'stallOnce' | 'hardFailAfterChunk' | 'ignoreRange';
+    let mode: ServerMode = 'flaky';
+    let assetRequests = 0;
+    let transient503Remaining = 2;
+    let stalledOnce = false;
+    let failAll = false;
+    const rangesSeen: Array<string | undefined> = [];
+
+    const server = http.createServer((req, res) => {
+        const urlPath = req.url ?? '/';
+        const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+        if (urlPath === '/latest.json') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                schemaVersion: 1,
+                version: '0.4.0',
+                tag: 'v0.4.0',
+                publishedAt: '2026-12-15T11:00:00Z',
+                releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.4.0',
+                assets: {
+                    'win32-x64': {
+                        filename,
+                        url: `${origin}/assets/${filename}`,
+                        sha256: goodHash,
+                        size: payload.byteLength,
+                        installKind: 'nsis',
+                    },
+                },
+            }));
+            return;
+        }
+
+        if (urlPath === `/assets/${filename}`) {
+            assetRequests += 1;
+            const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+            rangesSeen.push(rangeHeader);
+
+            let start = 0;
+            if (rangeHeader) {
+                const m = /^bytes=(\d+)-$/i.exec(rangeHeader);
+                if (m) start = Number.parseInt(m[1], 10);
+            }
+
+            if (failAll) {
+                res.writeHead(503, { 'Retry-After': '0' });
+                res.end('down');
+                return;
+            }
+
+            if (mode === 'flaky') {
+                // Inject 503s mid-download, plus drop TCP every 8 KiB (5 drops across 40 KiB,
+                // exceeding maxConsecutiveRetries=2 to prove progress resets the retry counter).
+                if (start > 0 && transient503Remaining > 0) {
+                    transient503Remaining -= 1;
+                    res.writeHead(503, { 'Retry-After': '0' });
+                    res.end('temporarily unavailable');
+                    return;
+                }
+                const remaining = payload.subarray(start);
+                const status = start > 0 ? 206 : 200;
+                const headers: Record<string, string> = {
+                    'Content-Length': String(remaining.byteLength),
+                    'Accept-Ranges': 'bytes',
+                };
+                if (start > 0) {
+                    headers['Content-Range'] = `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`;
+                }
+                res.writeHead(status, headers);
+                const chunkSize = 8 * 1024;
+                if (remaining.byteLength > chunkSize) {
+                    res.write(remaining.subarray(0, chunkSize), () => {
+                        // Brief delay lets the client consume the 8 KiB chunk before TCP drops mid-stream.
+                        setTimeout(() => res.socket?.destroy(), 15);
+                    });
+                    return;
+                }
+                res.end(remaining);
+                return;
+            }
+
+            if (mode === 'stallOnce') {
+                const remaining = payload.subarray(start);
+                const status = start > 0 ? 206 : 200;
+                const headers: Record<string, string> = {
+                    'Content-Length': String(remaining.byteLength),
+                    'Accept-Ranges': 'bytes',
+                };
+                if (start > 0) {
+                    headers['Content-Range'] = `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`;
+                }
+                res.writeHead(status, headers);
+                if (!stalledOnce) {
+                    stalledOnce = true;
+                    res.write(remaining.subarray(0, 10 * 1024));
+                    // Intentionally hang without ending; client stall watchdog must recover!
+                    return;
+                }
+                res.end(remaining);
+                return;
+            }
+
+            if (mode === 'hardFailAfterChunk') {
+                if (start === 0) {
+                    res.writeHead(200, { 'Content-Length': String(payload.byteLength) });
+                    res.write(payload.subarray(0, 12 * 1024), () => {
+                        failAll = true;
+                        setTimeout(() => res.socket?.destroy(), 15);
+                    });
+                    return;
+                }
+                const remaining = payload.subarray(start);
+                res.writeHead(206, {
+                    'Content-Length': String(remaining.byteLength),
+                    'Content-Range': `bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}`,
+                });
+                res.end(remaining);
+                return;
+            }
+
+            if (mode === 'ignoreRange') {
+                // Server ignores Range and always sends 200 OK with full payload.
+                res.writeHead(200, { 'Content-Length': String(payload.byteLength) });
+                if (assetRequests === 1) {
+                    res.write(payload.subarray(0, 10 * 1024), () => {
+                        setTimeout(() => res.socket?.destroy(), 15);
+                    });
+                    return;
+                }
+                res.end(payload);
+                return;
+            }
+        }
+
+        res.writeHead(404);
+        res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const port = (server.address() as AddressInfo).port;
+    const manifestUrl = `http://127.0.0.1:${port}/latest.json`;
+    applyNetworkConfig({ ...defaultNetworkConfig, offline: false });
+
+    // 1. Repeated mid-stream drops + 503s: completes cleanly and verifies SHA-256.
+    const events: ServiceEventPayload[] = [];
+    const flakyUpdater = new AppUpdater(path.join(tmpDir, 'p-flaky'), (ev) => events.push(ev), {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'win32',
+        arch: 'x64',
+        maxConsecutiveRetries: 2,
+        maxTotalAttempts: 15,
+        retryBaseDelayMs: 5,
+        retryMaxDelayMs: 20,
+    });
+    await flakyUpdater.check({ force: true, silent: false });
+    const flakyRes = await flakyUpdater.download();
+    assert.equal(flakyRes.phase, 'ready');
+    assert.equal(flakyRes.verified, true);
+    assert.equal(flakyRes.sha256, goodHash);
+    assert.ok(rangesSeen.includes('bytes=8192-'), 'Must resume from 8 KiB after first drop');
+    assert.ok(rangesSeen.includes('bytes=32768-'), 'Must advance across all 5 drops');
+    assert.ok(
+        events.some((ev) => ev.type === 'appUpdateChanged' && ev.state.retryAttempt === 1),
+        'Must emit retry telemetry during transient failures',
+    );
+
+    // 2. Silent socket stall: watchdog aborts stalled socket and resumes cleanly via Range.
+    mode = 'stallOnce';
+    rangesSeen.length = 0;
+    const stallUpdater = new AppUpdater(path.join(tmpDir, 'p-stall'), () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'win32',
+        arch: 'x64',
+        stallTimeoutMs: 80,
+        retryBaseDelayMs: 5,
+        retryMaxDelayMs: 20,
+    });
+    await stallUpdater.check({ force: true, silent: false });
+    const stallRes = await stallUpdater.download();
+    assert.equal(stallRes.phase, 'ready');
+    assert.equal(stallRes.verified, true);
+    assert.ok(rangesSeen.includes(`bytes=${10 * 1024}-`), 'Stall watchdog must resume from 10 KiB');
+
+    // 3. Exhausting retries preserves `.part` and `downloadedBytes` so user can resume later.
+    mode = 'hardFailAfterChunk';
+    failAll = false;
+    rangesSeen.length = 0;
+    const exhaustUpdater = new AppUpdater(path.join(tmpDir, 'p-exhaust'), () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'win32',
+        arch: 'x64',
+        maxConsecutiveRetries: 2,
+        retryBaseDelayMs: 5,
+        retryMaxDelayMs: 10,
+    });
+    await exhaustUpdater.check({ force: true, silent: false });
+    const failedRes = await exhaustUpdater.download();
+    assert.equal(failedRes.phase, 'error');
+    assert.equal(failedRes.errorCode, 'downloadFailed');
+    assert.equal(failedRes.downloadedBytes, 12 * 1024, 'Must preserve partial bytes on retry exhaustion');
+
+    // Once network recovers, clicking download again resumes from 12 KiB instead of 0!
+    failAll = false;
+    rangesSeen.length = 0;
+    const recoveredRes = await exhaustUpdater.download();
+    assert.equal(recoveredRes.phase, 'ready');
+    assert.equal(recoveredRes.verified, true);
+    assert.equal(rangesSeen[0], `bytes=${12 * 1024}-`);
+
+    // 4. Server that ignores Range (returns 200 OK) cleanly truncates and verifies without corruption.
+    mode = 'ignoreRange';
+    assetRequests = 0;
+    const fallbackUpdater = new AppUpdater(path.join(tmpDir, 'p-fallback'), () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl,
+        platform: 'win32',
+        arch: 'x64',
+        retryBaseDelayMs: 5,
+        retryMaxDelayMs: 10,
+    });
+    await fallbackUpdater.check({ force: true, silent: false });
+    const fallbackRes = await fallbackUpdater.download();
+    assert.equal(fallbackRes.phase, 'ready');
+    assert.equal(fallbackRes.verified, true);
+    assert.equal(fallbackRes.sha256, goodHash);
 });

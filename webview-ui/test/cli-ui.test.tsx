@@ -22,7 +22,7 @@ import { strings } from '../../desktop/shared/strings';
 import { ProviderIcon } from '../src/components/ProviderIcon';
 import { usageProviderIdentity } from '../../packages/engine/src/providerIdentity';
 import { ComposerProxyPill } from '../src/components/ComposerProxyPill';
-import { AppUpdateButton, extractChangelogSummary, formatUpdatePercent, shouldShowUpdatePopover, updateButtonTooltip } from '../src/components/AppUpdateButton';
+import { AppUpdateButton, AppUpdateInlineAction, extractChangelogSummary, formatUpdatePercent, shouldShowUpdatePopover, updateButtonTooltip } from '../src/components/AppUpdateButton';
 import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
 import { defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
 
@@ -96,6 +96,55 @@ test('AppUpdateButton transitions across scanning, update, circular progress, an
     assert.match(downloadingHtml, /xratu-update-ring-arc/);
     assert.doesNotMatch(downloadingHtml, /xratu-update-ring is-indeterminate/);
     assert.match(updateButtonTooltip(downloadingState, 'en'), /50%/);
+    assert.match(updateButtonTooltip(downloadingState, 'en'), /click to pause/i);
+
+    const retryingState: AppUpdateState = {
+        ...downloadingState,
+        retryAttempt: 2,
+        maxRetries: 6,
+    };
+    assert.match(updateButtonTooltip(retryingState, 'en'), /Reconnecting v0\.1\.2 \(50%, attempt 2\/6\)/);
+    assert.match(updateButtonTooltip(retryingState, 'fa'), /v0\.1\.2/);
+
+    const pausedState: AppUpdateState = {
+        ...availableState,
+        phase: 'paused',
+        downloadedBytes: 50,
+        totalBytes: 100,
+    };
+    const pausedHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'en',
+        state: pausedState,
+        onAction: () => undefined,
+    }));
+    assert.match(pausedHtml, /is-paused/);
+    assert.match(pausedHtml, /xratu-update-ring is-paused/);
+    assert.match(updateButtonTooltip(pausedState, 'en'), /Paused v0\.1\.2 \(50%\) - click to resume/);
+    assert.match(updateButtonTooltip(pausedState, 'fa'), /برای ادامه کلیک کن/);
+    assert.equal(shouldShowUpdatePopover(pausedState), true);
+
+    const pausedInlineHtml = renderToString(createElement(AppUpdateInlineAction, {
+        language: 'en',
+        state: pausedState,
+        onAction: () => undefined,
+    }));
+    assert.match(pausedInlineHtml, /Resume download \(50%\)/);
+
+    const interruptedErrorState: AppUpdateState = {
+        ...availableState,
+        phase: 'error',
+        errorCode: 'downloadFailed',
+        downloadedBytes: 50,
+        totalBytes: 100,
+        error: 'Connection dropped',
+    };
+    assert.match(updateButtonTooltip(interruptedErrorState, 'en'), /50% - click to resume/);
+    const interruptedHtml = renderToString(createElement(AppUpdateButton, {
+        language: 'en',
+        state: interruptedErrorState,
+        onAction: () => undefined,
+    }));
+    assert.match(interruptedHtml, /xratu-update-ring is-error/);
 
     const readyState: AppUpdateState = {
         ...availableState,

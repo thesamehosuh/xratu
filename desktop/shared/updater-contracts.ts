@@ -50,6 +50,7 @@ export const appUpdatePhaseSchema = z.enum([
     'up-to-date',
     'available',
     'downloading',
+    'paused',
     'verifying',
     'ready',
     'installing',
@@ -84,6 +85,9 @@ export const appUpdateStateSchema = z.strictObject({
     assetFilename: z.string().max(256).optional(),
     downloadedBytes: z.number().int().min(0),
     totalBytes: z.number().int().min(0).optional(),
+    bytesPerSecond: z.number().int().min(0).optional(),
+    retryAttempt: z.number().int().min(0).optional(),
+    maxRetries: z.number().int().min(0).optional(),
     sha256: z.string().max(64).optional(),
     verified: z.boolean().optional(),
     canAutoInstall: z.boolean().optional(),
@@ -106,6 +110,10 @@ export const downloadAppUpdateCmd = z.strictObject({
     type: z.literal('downloadAppUpdate'),
 });
 
+export const pauseAppUpdateCmd = z.strictObject({
+    type: z.literal('pauseAppUpdate'),
+});
+
 export const cancelAppUpdateCmd = z.strictObject({
     type: z.literal('cancelAppUpdate'),
 });
@@ -118,6 +126,7 @@ export const updaterCommands = [
     getAppUpdateStateCmd,
     checkAppUpdatesCmd,
     downloadAppUpdateCmd,
+    pauseAppUpdateCmd,
     cancelAppUpdateCmd,
     prepareAppUpdateInstallCmd,
 ] as const;

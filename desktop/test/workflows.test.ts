@@ -208,6 +208,61 @@ test('DownloadManager downloads loopback files, verifies SHA-256 checksums, and 
     }
 });
 
+test('DownloadManager has no 512 MiB default cap and honors explicit maxBytes when provided', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-dl-large-'));
+    const twoGiB = 2 * 1024 * 1024 * 1024;
+    let openLargeRes: http.ServerResponse | undefined;
+    let firstChunkDelivered!: () => void;
+    const firstChunkPromise = new Promise<void>((resolve) => { firstChunkDelivered = resolve; });
+
+    const server = http.createServer((req, res) => {
+        if (req.url === '/large.bin') {
+            openLargeRes = res;
+            res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(twoGiB) });
+            res.write(Buffer.alloc(4096, 0x41), () => firstChunkDelivered());
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': '1024' });
+        res.end(Buffer.alloc(1024, 0x42));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+
+    try {
+        // Default DownloadManager streams > 512 MiB files without failing with downloadTooLarge.
+        let sawReceivingLarge = false;
+        const unlimited = new DownloadManager(path.join(dir, 'unlimited'), (ev) => {
+            if (ev.type === 'downloadsChanged' && ev.downloads.some((d) => d.total === twoGiB && d.received >= 4096)) {
+                sawReceivingLarge = true;
+            }
+        });
+        const started = await unlimited.start({ url: `http://127.0.0.1:${port}/large.bin`, route: 'direct' });
+        await firstChunkPromise;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const active = (await unlimited.list()).find((d) => d.id === started.id);
+        assert.equal(active?.status, 'downloading');
+        assert.equal(active?.total, twoGiB);
+        assert.equal(active?.error, undefined);
+        assert.ok(sawReceivingLarge || (active?.received ?? 0) >= 4096);
+        await unlimited.act(started.id, 'cancel');
+        openLargeRes?.destroy();
+        unlimited.shutdown();
+
+        // Explicit maxBytes cap still rejects oversized files cleanly.
+        const owner = { projectId: '33333333-3333-4333-8333-333333333333', sessionId: '44444444-4444-4444-8444-444444444444' };
+        const capped = new DownloadManager(path.join(dir, 'capped'), () => undefined, { maxBytes: 512 });
+        const cappedStart = await capped.start({ url: `http://127.0.0.1:${port}/small.bin`, route: 'direct' }, undefined, owner);
+        const cappedDone = await capped.wait(cappedStart.id, owner, AbortSignal.timeout(5_000));
+        assert.equal(cappedDone?.status, 'failed');
+        assert.equal(cappedDone?.error, 'downloadTooLarge');
+        capped.shutdown();
+    } finally {
+        openLargeRes?.destroy();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
 test('Stopping a download wait leaves the transfer available for a later wait', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-download-wait-'));
     let incoming!: (res: http.ServerResponse) => void;

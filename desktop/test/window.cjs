@@ -450,7 +450,7 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
             'listRoutines', 'listSkills', 'listSlashCommands', 'listThreads', 'listWorkspaceFiles', 'listWorktrees',
             'loadMcpMarketplace', 'manageThreadGoal', 'newThread', 'oauthCancelSignIn', 'oauthGetState', 'oauthSignOut', 'oauthStartSignIn',
             'oauthSubmitManualCode', 'onNewThreadRequested', 'onOpenRequested', 'onServiceEvent',
-            'onServiceLost', 'onSettingsRequested', 'onWindowStateChanged', 'openExternalUrl', 'openFolder', 'openScratch', 'organizeThread', 'previewSkill',
+            'onServiceLost', 'onSettingsRequested', 'onWindowStateChanged', 'openExternalUrl', 'openFolder', 'openScratch', 'organizeThread', 'pauseAppUpdate', 'previewSkill',
             'proxyAddSubscription', 'proxyApplyPendingReload', 'proxyCommitExternalImport', 'proxyFindWorkingNode', 'proxyGetStatus',
             'proxyRefreshSubscription', 'proxyRemoveSubscription', 'proxyRestartCore', 'proxyScanExternalClients', 'proxySelectDefaultNode',
             'proxySetDownloadRoute', 'proxySetSubsystemRoute', 'proxySetThreadRoute', 'proxyTestNodes',

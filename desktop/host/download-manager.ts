@@ -1,10 +1,10 @@
 /**
- * Bounded, proxy-routed, SHA-256 checksum-verified Download Manager.
+ * Streaming, proxy-routed, SHA-256 checksum-verified Download Manager.
  *
  * Adapted from ~/Projects/xratu/src/downloads/manager.ts@3c14c42 for Electron
  * desktop utility service: respects NetworkPolicy (auto/proxy/direct + offline
- * mode), enforces safe filenames & size caps, streams to `.part` with atomic
- * publish, verifies optional SHA-256 digests, and pushes `downloadsChanged`.
+ * mode), enforces safe filenames & optional size limits, streams to `.part` with
+ * atomic publish, verifies optional SHA-256 digests, and pushes `downloadsChanged`.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,10 +20,14 @@ import { getProxyDispatcherForUrl, resolveProxyUrlForRoute, selectDownloadRoute 
 import type { ServiceEventPayload } from '../shared/thread-contracts';
 import type { DesktopDownloadView, StartDownloadInput } from '../shared/workflow-contracts';
 
-const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024; // 512 MiB
 const MAX_RECORDS = 120;
 const MAX_DOWNLOAD_REDIRECTS = 6;
 const WIN_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+export interface DownloadManagerOptions {
+    /** Optional per-file byte limit; `null` / omitted allows streaming files of any size. */
+    maxBytes?: number | null;
+}
 
 interface StoredDownloads {
     version: 1;
@@ -165,6 +169,7 @@ export async function publishExclusive(
 export class DownloadManager {
     private readonly dataDir: string;
     private readonly filePath: string;
+    private readonly maxBytes: number | null;
     private records: DesktopDownloadView[] | null = null;
     private loading: Promise<DesktopDownloadView[]> | undefined;
     private pendingWrite: Promise<void> = Promise.resolve();
@@ -177,9 +182,13 @@ export class DownloadManager {
     constructor(
         dataDir: string,
         private readonly emit: (event: ServiceEventPayload) => void,
+        opts: DownloadManagerOptions = {},
     ) {
         this.dataDir = dataDir;
         this.filePath = path.join(dataDir, 'downloads.json');
+        this.maxBytes = typeof opts.maxBytes === 'number' && Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+            ? Math.floor(opts.maxBytes)
+            : null;
     }
 
     private load(): Promise<DesktopDownloadView[]> {
@@ -557,8 +566,10 @@ export class DownloadManager {
             const isPartial = res.status === 206 && existingBytes > 0;
             const startOffset = isPartial ? existingBytes : 0;
             const contentLen = Number(res.headers.get('content-length') || '');
-            record.total = Number.isFinite(contentLen) && contentLen > 0 ? startOffset + contentLen : null;
-            if (record.total !== null && record.total > MAX_DOWNLOAD_BYTES) {
+            record.total = Number.isSafeInteger(contentLen) && contentLen > 0 && Number.isSafeInteger(startOffset + contentLen)
+                ? startOffset + contentLen
+                : null;
+            if (this.maxBytes !== null && record.total !== null && record.total > this.maxBytes) {
                 await res.body?.cancel().catch(() => undefined);
                 record.error = 'downloadTooLarge';
                 record.status = 'failed';
@@ -611,7 +622,7 @@ export class DownloadManager {
                     if (done) break;
                     if (!value) continue;
                     received += value.byteLength;
-                    if (received > MAX_DOWNLOAD_BYTES) {
+                    if (this.maxBytes !== null && received > this.maxBytes) {
                         await reader.cancel().catch(() => undefined);
                         throw new Error('downloadTooLarge');
                     }

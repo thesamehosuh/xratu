@@ -172,6 +172,7 @@ interface DesktopSidebarProps {
     onOpenDownloads?: () => void;
     onNotify?: (message: string, tone: "calm" | "error") => void;
     onCheckUpdates?: () => void;
+    onDiscardUpdate?: () => void;
     appUpdateState?: AppUpdateState;
     prCount?: number;
     downloadCount?: number;
@@ -191,7 +192,7 @@ export function DesktopSidebar({
     language, working, error, threadChangeSeq,
     onClose, onOpenFolder, onOpenScratch, onOpenAddProject, onSelectProject, onProjectSettings, onRemoveProject,
     onSelectThread, onNewThread, onRenameThread, onDeleteThread, onForkThread, onOrganizeThread,
-    onOpenSettings, onOpenSettingsSection, onOpenUsage, onOpenPullRequests, onOpenDownloads, onNotify, onCheckUpdates, appUpdateState, prCount = 0, downloadCount = 0,
+    onOpenSettings, onOpenSettingsSection, onOpenUsage, onOpenPullRequests, onOpenDownloads, onNotify, onCheckUpdates, onDiscardUpdate, appUpdateState, prCount = 0, downloadCount = 0,
     activeDownloads = false, canGoBack = false, canGoForward = false,
     onGoBack, onGoForward, confirmDeleteThread = true, savedDrafts = [], onRememberLegacySession,
 }: DesktopSidebarProps) {
@@ -1253,6 +1254,7 @@ export function DesktopSidebar({
                                 language={language}
                                 state={appUpdateState}
                                 onAction={onCheckUpdates}
+                                onDiscard={onDiscardUpdate}
                                 onOpenNetworkSettings={onOpenSettingsSection
                                     ? () => onOpenSettingsSection('network')
                                     : undefined}

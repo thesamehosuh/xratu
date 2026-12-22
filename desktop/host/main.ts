@@ -58,7 +58,7 @@ import {
     createApiTokenCmd, externalApiConfigSchema, getExternalApiStateCmd, revokeApiTokenCmd, saveExternalApiConfigCmd,
 } from '../shared/api-contracts';
 import {
-    cancelAppUpdateCmd, checkAppUpdatesCmd, downloadAppUpdateCmd, getAppUpdateStateCmd,
+    cancelAppUpdateCmd, checkAppUpdatesCmd, downloadAppUpdateCmd, getAppUpdateStateCmd, pauseAppUpdateCmd,
 } from '../shared/updater-contracts';
 import { buildCleanAppImageRelaunchEnv, isPathInsideDir, swapAppImageAtomic } from './app-updater';
 import { XRATU_APP_VERSION } from '../shared/version';
@@ -873,6 +873,7 @@ function installIpc() {
         [channels.getAppUpdateState, getAppUpdateStateCmd],
         [channels.checkAppUpdates, checkAppUpdatesCmd],
         [channels.downloadAppUpdate, downloadAppUpdateCmd],
+        [channels.pauseAppUpdate, pauseAppUpdateCmd],
         [channels.cancelAppUpdate, cancelAppUpdateCmd],
         [channels.listWorkspaceFiles, listWorkspaceFiles],
         [channels.listHistory, historyList], [channels.readHistory, historyRead],

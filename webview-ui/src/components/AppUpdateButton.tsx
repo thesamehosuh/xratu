@@ -1,6 +1,6 @@
 import {
     AlertTriangle, ArrowDown, ArrowUpCircle, Check, ExternalLink,
-    RefreshCw, RotateCw, ShieldCheck, Wifi, X,
+    Pause, Play, RefreshCw, RotateCcw, RotateCw, ShieldCheck, Wifi,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -25,6 +25,11 @@ function formatBytes(bytes: number): string {
     return `${bytes} B`;
 }
 
+function formatSpeed(bytesPerSecond: number | undefined): string {
+    if (!bytesPerSecond || bytesPerSecond <= 0) return '';
+    return `${formatBytes(bytesPerSecond)}/s`;
+}
+
 function interpolate(template: string, vars: Record<string, string>): string {
     return template.replace(/\{(\w+)\}/g, (_, key: string) => vars[key] ?? '');
 }
@@ -44,6 +49,7 @@ export function formatUpdatePercent(state: AppUpdateState): number | null {
 export function shouldShowUpdatePopover(state: AppUpdateState): boolean {
     return state.phase === 'available'
         || state.phase === 'downloading'
+        || state.phase === 'paused'
         || state.phase === 'verifying'
         || state.phase === 'ready'
         || state.phase === 'error';
@@ -51,9 +57,10 @@ export function shouldShowUpdatePopover(state: AppUpdateState): boolean {
 
 export function updateButtonTooltip(state: AppUpdateState, language: Locale): string {
     const labels = strings[language];
+    const localeTag = language === 'fa' ? 'fa-IR' : 'en';
     const ver = state.tag || (state.latestVersion ? `v${state.latestVersion}` : '');
     const pct = formatUpdatePercent(state);
-    const pctStr = pct !== null ? pct.toLocaleString(language === 'fa' ? 'fa-IR' : 'en') : '';
+    const pctStr = pct !== null ? pct.toLocaleString(localeTag) : '';
 
     switch (state.phase) {
         case 'checking':
@@ -62,10 +69,23 @@ export function updateButtonTooltip(state: AppUpdateState, language: Locale): st
             if (state.errorCode === 'noPlatformAsset') return labels.updatesNoAssetError;
             return ver ? interpolate(labels.updatesTooltipUpdateTo, { version: ver }) : labels.updatesDownloadBtn;
         case 'downloading':
+            if (state.retryAttempt && state.retryAttempt > 0 && state.maxRetries && ver && pctStr) {
+                return interpolate(labels.updatesTooltipRetrying, {
+                    version: ver,
+                    pct: pctStr,
+                    attempt: state.retryAttempt.toLocaleString(localeTag),
+                    max: state.maxRetries.toLocaleString(localeTag),
+                });
+            }
             if (ver && pctStr) {
                 return interpolate(labels.updatesTooltipDownloading, { version: ver, pct: pctStr });
             }
             return labels.updatesStatusDownloading;
+        case 'paused':
+            if (ver && pctStr) {
+                return interpolate(labels.updatesTooltipPaused, { version: ver, pct: pctStr });
+            }
+            return labels.updatesTooltipPausedNoPct;
         case 'verifying':
             return labels.updatesStatusVerifying;
         case 'ready':
@@ -78,6 +98,9 @@ export function updateButtonTooltip(state: AppUpdateState, language: Locale): st
         case 'error':
             if (state.errorCode === 'offline') return labels.updatesOfflineError;
             if (state.errorCode === 'checksumMismatch') return labels.updatesChecksumError;
+            if (state.downloadedBytes > 0 && pctStr) {
+                return interpolate(labels.updatesTooltipInterrupted, { pct: pctStr });
+            }
             return state.error || labels.updatesCheckBtn;
         case 'up-to-date':
             return labels.updatesStatusUpToDate;
@@ -90,11 +113,13 @@ export function AppUpdateButton({
     language,
     state,
     onAction,
+    onDiscard,
     onOpenNetworkSettings,
 }: {
     language: Locale;
     state: AppUpdateState;
     onAction: () => void;
+    onDiscard?: () => void;
     onOpenNetworkSettings?: () => void;
 }) {
     const labels = strings[language];
@@ -222,12 +247,19 @@ export function AppUpdateButton({
     }, []);
 
     const pct = formatUpdatePercent(state);
-    const hasDeterminateProgress = state.phase === 'downloading' && pct !== null;
+    const hasPartialProgress = state.downloadedBytes > 0 && pct !== null;
+    const hasDeterminateProgress = (
+        state.phase === 'downloading'
+        || state.phase === 'paused'
+        || (state.phase === 'error' && hasPartialProgress)
+    ) && pct !== null;
     const showRing = state.phase === 'checking'
         || state.phase === 'downloading'
+        || state.phase === 'paused'
         || state.phase === 'verifying'
         || state.phase === 'ready'
-        || state.phase === 'installing';
+        || state.phase === 'installing'
+        || (state.phase === 'error' && hasPartialProgress);
     const isIndeterminateRing = state.phase === 'checking'
         || state.phase === 'verifying'
         || state.phase === 'installing'
@@ -239,10 +271,14 @@ export function AppUpdateButton({
             : RING_CIRCUMFERENCE * 0.72;
 
     const iconKey = state.phase === 'downloading'
-        ? (hovered ? 'cancel' : 'downloading')
-        : state.phase === 'up-to-date' && justUpToDate
-            ? 'checked'
-            : state.phase;
+        ? (hovered ? 'pause' : 'downloading')
+        : state.phase === 'paused'
+            ? 'paused'
+            : state.phase === 'error' && hasPartialProgress
+                ? 'resume-error'
+                : state.phase === 'up-to-date' && justUpToDate
+                    ? 'checked'
+                    : state.phase;
 
     const tooltip = updateButtonTooltip(state, language);
     const versionBadge = state.tag || (state.latestVersion ? `v${state.latestVersion}` : '');
@@ -262,15 +298,26 @@ export function AppUpdateButton({
     }), []);
 
     const statusLine = (() => {
+        const localeTag = isRtl ? 'fa-IR' : 'en';
         switch (state.phase) {
             case 'checking':
                 return labels.updatesStatusChecking;
             case 'available':
                 return state.errorCode === 'noPlatformAsset' ? labels.updatesNoAssetError : labels.updatesStatusAvailable;
             case 'downloading':
+                if (state.retryAttempt && state.retryAttempt > 0 && state.maxRetries) {
+                    return interpolate(labels.updatesStatusRetrying, {
+                        attempt: state.retryAttempt.toLocaleString(localeTag),
+                        max: state.maxRetries.toLocaleString(localeTag),
+                    });
+                }
                 return pct !== null
-                    ? `${labels.updatesStatusDownloading} ${pct.toLocaleString(isRtl ? 'fa-IR' : 'en')}%`
+                    ? `${labels.updatesStatusDownloading} ${pct.toLocaleString(localeTag)}%`
                     : labels.updatesStatusDownloading;
+            case 'paused':
+                return pct !== null
+                    ? `${labels.updatesStatusPaused} (${pct.toLocaleString(localeTag)}%)`
+                    : labels.updatesStatusPaused;
             case 'verifying':
                 return labels.updatesStatusVerifying;
             case 'ready':
@@ -286,6 +333,12 @@ export function AppUpdateButton({
         }
     })();
 
+    const speedLabel = state.phase === 'downloading' ? formatSpeed(state.bytesPerSecond) : '';
+    const canDiscardPartial = Boolean(
+        onDiscard
+        && (state.phase === 'paused' || (state.phase === 'error' && state.downloadedBytes > 0)),
+    );
+
     const portalHost = typeof document !== 'undefined'
         ? (buttonRef.current?.closest('.desktop-app') ?? document.body)
         : null;
@@ -296,15 +349,17 @@ export function AppUpdateButton({
             ? ' is-available has-badge'
             : state.phase === 'downloading' || state.phase === 'verifying'
                 ? ' is-downloading'
-                : state.phase === 'ready'
-                    ? ' is-ready has-badge'
-                    : state.phase === 'installing'
-                        ? ' is-installing'
-                        : state.phase === 'error'
-                            ? ' is-error has-badge'
-                            : justUpToDate
-                                ? ' is-up-to-date'
-                                : '';
+                : state.phase === 'paused'
+                    ? ' is-paused has-badge'
+                    : state.phase === 'ready'
+                        ? ' is-ready has-badge'
+                        : state.phase === 'installing'
+                            ? ' is-installing'
+                            : state.phase === 'error'
+                                ? ' is-error has-badge'
+                                : justUpToDate
+                                    ? ' is-up-to-date'
+                                    : '';
 
     return (
         <>
@@ -341,7 +396,7 @@ export function AppUpdateButton({
             >
                 {showRing && (
                     <svg
-                        className={`xratu-update-ring${isIndeterminateRing ? ' is-indeterminate' : ''}${state.phase === 'ready' ? ' is-ready' : ''}`}
+                        className={`xratu-update-ring${isIndeterminateRing ? ' is-indeterminate' : ''}${state.phase === 'ready' ? ' is-ready' : ''}${state.phase === 'paused' ? ' is-paused' : ''}${state.phase === 'error' ? ' is-error' : ''}`}
                         viewBox="0 0 32 32"
                         aria-hidden="true"
                     >
@@ -377,7 +432,9 @@ export function AppUpdateButton({
                             ) : state.phase === 'available' ? (
                                 <ArrowUpCircle size={15} className="xratu-update-nudge" />
                             ) : state.phase === 'downloading' ? (
-                                hovered ? <X size={13} /> : <ArrowDown size={13} className="xratu-update-download-pulse" />
+                                hovered ? <Pause size={13} /> : <ArrowDown size={13} className="xratu-update-download-pulse" />
+                            ) : state.phase === 'paused' || (state.phase === 'error' && hasPartialProgress) ? (
+                                <Play size={12} />
                             ) : state.phase === 'verifying' ? (
                                 <ShieldCheck size={14} className="xratu-update-verify-pulse" />
                             ) : state.phase === 'ready' ? (
@@ -459,11 +516,11 @@ export function AppUpdateButton({
                                 <span>{statusLine}</span>
                             </div>
 
-                            {(state.phase === 'downloading' || state.phase === 'verifying') && (
+                            {(state.phase === 'downloading' || state.phase === 'paused' || state.phase === 'verifying' || (state.phase === 'error' && state.downloadedBytes > 0)) && (
                                 <div className="xratu-update-popover-progress" dir="ltr">
                                     <div className="xratu-update-popover-bar">
                                         <div
-                                            className="xratu-update-popover-bar-fill"
+                                            className={`xratu-update-popover-bar-fill${state.phase === 'paused' ? ' is-paused' : ''}${state.phase === 'error' ? ' is-error' : ''}`}
                                             style={{ inlineSize: `${state.phase === 'verifying' ? 100 : (pct ?? 35)}%` }}
                                         />
                                     </div>
@@ -472,6 +529,7 @@ export function AppUpdateButton({
                                         <span>
                                             {formatBytes(state.downloadedBytes)}
                                             {state.totalBytes ? ` / ${formatBytes(state.totalBytes)}` : ''}
+                                            {speedLabel ? ` · ${speedLabel}` : ''}
                                         </span>
                                     </div>
                                 </div>
@@ -503,7 +561,20 @@ export function AppUpdateButton({
                                     <ExternalLink size={12} aria-hidden="true" />
                                     <span>{labels.updatesOpenReleaseBtn}</span>
                                 </button>
-                                {(state.phase === 'error' || state.errorCode === 'offline') && onOpenNetworkSettings && (
+                                {canDiscardPartial && onDiscard && (
+                                    <button
+                                        type="button"
+                                        className="ghost-btn small"
+                                        onClick={() => {
+                                            setPopoverOpen(false);
+                                            onDiscard();
+                                        }}
+                                    >
+                                        <RotateCcw size={12} aria-hidden="true" />
+                                        <span>{labels.updatesDiscardBtn}</span>
+                                    </button>
+                                )}
+                                {(state.phase === 'error' || state.phase === 'paused' || state.errorCode === 'offline') && onOpenNetworkSettings && (
                                     <button
                                         type="button"
                                         className="ghost-btn small"
@@ -539,6 +610,7 @@ export function AppUpdateInlineAction({
     const pct = formatUpdatePercent(state);
     const ver = state.tag || (state.latestVersion ? `v${state.latestVersion}` : '');
 
+    const hasPartialError = state.phase === 'error' && state.downloadedBytes > 0 && state.errorCode !== 'offline';
     const label = (() => {
         switch (state.phase) {
             case 'checking':
@@ -546,19 +618,32 @@ export function AppUpdateInlineAction({
             case 'available':
                 return ver ? interpolate(labels.updatesTooltipUpdateTo, { version: ver }) : labels.updatesDownloadBtn;
             case 'downloading':
+                if (state.retryAttempt && state.retryAttempt > 0 && state.maxRetries) {
+                    return interpolate(labels.updatesStatusRetrying, {
+                        attempt: String(state.retryAttempt),
+                        max: String(state.maxRetries),
+                    });
+                }
                 return pct !== null ? `${labels.updatesStatusDownloading} (${pct}%)` : labels.updatesStatusDownloading;
+            case 'paused':
+                return pct !== null ? `${labels.updatesResumeBtn} (${pct}%)` : labels.updatesResumeBtn;
             case 'verifying':
                 return labels.updatesStatusVerifying;
             case 'ready':
                 return state.canAutoInstall ? labels.updatesInstallRestartBtn : labels.updatesOpenInstallerBtn;
             case 'installing':
                 return labels.updatesStatusInstalling;
+            case 'error':
+                if (hasPartialError) {
+                    return pct !== null ? `${labels.updatesResumeBtn} (${pct}%)` : labels.updatesResumeBtn;
+                }
+                return labels.updatesCheckBtn;
             default:
                 return labels.updatesCheckBtn;
         }
     })();
 
-    const isAccent = state.phase === 'available' || state.phase === 'ready';
+    const isAccent = state.phase === 'available' || state.phase === 'paused' || state.phase === 'ready' || hasPartialError;
     const isSpinning = state.phase === 'checking' || state.phase === 'verifying' || state.phase === 'installing';
 
     return (
@@ -573,7 +658,9 @@ export function AppUpdateInlineAction({
             ) : state.phase === 'available' ? (
                 <ArrowUpCircle size={13} aria-hidden="true" />
             ) : state.phase === 'downloading' ? (
-                <ArrowDown size={13} aria-hidden="true" />
+                <Pause size={13} aria-hidden="true" />
+            ) : state.phase === 'paused' || hasPartialError ? (
+                <Play size={13} aria-hidden="true" />
             ) : state.phase === 'verifying' ? (
                 <ShieldCheck size={13} aria-hidden="true" />
             ) : state.phase === 'ready' || state.phase === 'installing' ? (

@@ -231,6 +231,7 @@ const COMMAND_SCOPE_MAP: Record<Command['type'], ApiScope> = {
     createApiToken: 'admin',
     revokeApiToken: 'admin',
     downloadAppUpdate: 'admin',
+    pauseAppUpdate: 'admin',
     cancelAppUpdate: 'admin',
 };
 
