@@ -22,7 +22,6 @@ reviews:
     - "!eslint.config.mjs"
     - "!packages/sdk/package.json"
     - "!package-lock.json"
-    - "!desktop/native/binding.gyp"
     - "!integrations/hermes/tests/catalog_lifecycle.py"
     - "!integrations/hermes/tests/server-fixture.mjs"
     - "!desktop/test/packaged-smoke.cjs"

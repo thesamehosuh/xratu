@@ -28,7 +28,6 @@ import {
     terminalCreateCmd, terminalKillCmd, terminalListCmd, terminalResizeCmd, terminalWriteCmd,
 } from '../shared/workbench-contracts';
 import {
-    browseSkillsCmd, previewSkillCmd, installSkillCmd,
     createSkillCmd, deleteSkillCmd, detectMcpInstallCmd, getInstructionsCmd, listHooksCmd,
     listMcpStateCmd, listSkillsCmd, listSlashCommandsCmd, loadMcpMarketplaceCmd, readSkillCmd, restartMcpServerCmd,
     saveGlobalInstructionsCmd, saveHooksCmd, saveMcpServersCmd, saveSkillCmd, setProjectTrustCmd, testHookCmd,
@@ -286,11 +285,6 @@ const bridge: WorkspaceBridge = {
     loadMcpMarketplace: (query, force) => invoke(channels.loadMcpMarketplace,
         loadMcpMarketplaceCmd.parse({ type: 'loadMcpMarketplace', ...(query !== undefined && { query }), ...(force !== undefined && { force }) })),
     detectMcpInstall: (id) => invoke(channels.detectMcpInstall, detectMcpInstallCmd.parse({ type: 'detectMcpInstall', id })),
-    browseSkills: input => invoke(channels.browseSkills, browseSkillsCmd.parse({ ...input, type: 'browseSkills' })),
-    previewSkill: (source, skillId, projectId) => invoke(channels.previewSkill,
-        previewSkillCmd.parse({ type: 'previewSkill', source, skillId, projectId })),
-    installSkill: (token, scope, projectId, replaceRevision) => invoke(channels.installSkill,
-        installSkillCmd.parse({ type: 'installSkill', token, scope, projectId, replaceRevision })),
     listSkills: (projectId) => invoke(channels.listSkills,
         listSkillsCmd.parse({ type: 'listSkills', ...(projectId && { projectId }) })),
     toggleSkill: (id, enabled, projectId) => invoke(channels.toggleSkill,

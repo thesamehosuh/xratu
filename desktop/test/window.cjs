@@ -435,7 +435,7 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
         assert.deepEqual(await page.evaluate(() => Object.keys(window.workspace).sort()), [
             'answerQuestion', 'answerSecretRequest', 'antigravityAuthCancel', 'antigravityAuthLogout',
             'antigravityAuthStart', 'antigravityAuthStatus', 'antigravityAuthSubmit',
-            'backgroundTerminal', 'browseFolders', 'browseSkills', 'browserCommand', 'cancelAntigravityInstall', 'cancelAppUpdate', 'cancelOpenCodeInstall',
+            'backgroundTerminal', 'browseFolders', 'browserCommand', 'cancelAntigravityInstall', 'cancelAppUpdate', 'cancelOpenCodeInstall',
             'checkAppUpdates', 'chooseHistory', 'chooseWallpaper', 'clearUsageHistory', 'cloneGitProject', 'commitHistory', 'compactThread',
             'consumeCliResetCredit', 'copyToClipboard', 'createAgentProfile', 'createApiToken',
             'createChildSession', 'createSkill', 'createWorktree', 'decideApproval', 'decideEdit',
@@ -444,13 +444,13 @@ test('3-pane desktop workbench, inspector files/preview, real appearance themes 
             'discoverLocalRuntimes', 'dismissPromptSuggestion', 'downloadAction', 'downloadAppUpdate', 'editAction', 'exportMarkdown', 'forkThread',
             'getAppUpdateState', 'getExternalApiState', 'getInstructions', 'getNetworkState',
             'getUsageState', 'gitBranches', 'gitCheckout', 'gitCommit', 'gitDiff', 'gitStage', 'gitStatus', 'hermesPlugin',
-            'initGitProject', 'inspectConnectionModels', 'inspectModels', 'installAntigravityEngine', 'installAppUpdate', 'installOpenCodeEngine', 'installSkill', 'killBackgroundJob',
+            'initGitProject', 'inspectConnectionModels', 'inspectModels', 'installAntigravityEngine', 'installAppUpdate', 'installOpenCodeEngine', 'killBackgroundJob',
             'linkPullRequest', 'listAgentProfiles', 'listAttention', 'listBackgroundJobs', 'listChildSessions',
             'listDirectory', 'listDownloads', 'listHistory', 'listHooks', 'listMcpState', 'listPullRequests',
             'listRoutines', 'listSkills', 'listSlashCommands', 'listThreads', 'listWorkspaceFiles', 'listWorktrees',
             'loadMcpMarketplace', 'manageThreadGoal', 'newThread', 'oauthCancelSignIn', 'oauthGetState', 'oauthSignOut', 'oauthStartSignIn',
             'oauthSubmitManualCode', 'onNewThreadRequested', 'onOpenRequested', 'onServiceEvent',
-            'onServiceLost', 'onSettingsRequested', 'onWindowStateChanged', 'openExternalUrl', 'openFolder', 'openScratch', 'organizeThread', 'pauseAppUpdate', 'previewSkill',
+            'onServiceLost', 'onSettingsRequested', 'onWindowStateChanged', 'openExternalUrl', 'openFolder', 'openScratch', 'organizeThread', 'pauseAppUpdate',
             'proxyAddSubscription', 'proxyApplyPendingReload', 'proxyCommitExternalImport', 'proxyFindWorkingNode', 'proxyGetStatus',
             'proxyRefreshSubscription', 'proxyRemoveSubscription', 'proxyRestartCore', 'proxyScanExternalClients', 'proxySelectDefaultNode',
             'proxySetDownloadRoute', 'proxySetSubsystemRoute', 'proxySetThreadRoute', 'proxyTestNodes',
@@ -4855,7 +4855,7 @@ test('portable v2rayN database imports from the native folder picker and pins a 
     }
 });
 
-test('Projects manager and skills.sh marketplace in both locales', { timeout: 115_000 }, async () => {
+test('Projects manager in both locales', { timeout: 115_000 }, async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xratu-manager-'));
     const profile = path.join(root, 'Profile');
     const repo = path.join(root, 'Atlas');
@@ -4864,10 +4864,9 @@ test('Projects manager and skills.sh marketplace in both locales', { timeout: 11
         await fs.mkdir(repo);
         await fs.mkdir(profile);
         const id = require('node:crypto').randomUUID();
-        const live = process.env.XRATU_QA_LIVE_SKILLS === '1';
         await fs.writeFile(path.join(profile, 'projects.json'), JSON.stringify({
             version: 1, locale: 'en', projects: [{ id, name: 'Atlas', path: await fs.realpath(repo) }],
-            ...(!live && { network: { offline: true, proxyMode: 'auto', proxyUrl: '', noProxy: '' } }),
+            network: { offline: true, proxyMode: 'auto', proxyUrl: '', noProxy: '' },
         }));
         app = await launch(profile);
         const page = await app.firstWindow();
@@ -4915,31 +4914,8 @@ test('Projects manager and skills.sh marketplace in both locales', { timeout: 11
             assert.equal(await dialog.locator('.desktop-project-settings input').first().inputValue(), 'Atlas Studio');
             await verifySettingsLayout(page, locale, 'manager');
             await nav.getByRole('button', { name: fa ? 'مهارت ها، قوانین و هوک ها' : 'Skills, rules & hooks', exact: true }).click();
-            await dialog.getByRole('tab', { name: fa ? 'فروشگاه' : 'Marketplace', exact: true }).click();
-            const market = dialog.locator('.desktop-skill-market');
-            const search = market.getByRole('searchbox');
-            if (live) {
-                await market.locator('button.desktop-project-entry').first().waitFor();
-                await verifySettingsLayout(page, locale, 'leaderboard');
-                await search.fill('find-skills');
-                await market.locator('button.desktop-project-entry').filter({ hasText: 'vercel-labs/skills' }).first().waitFor();
-            } else {
-                await market.getByRole('alert').waitFor();
-                await search.fill('x');
-                await market.getByRole('status').waitFor();
-            }
-            await verifySettingsLayout(page, locale, 'market');
-            if (live && !fa) {
-                await market.locator('button.desktop-project-entry').filter({ hasText: 'vercel-labs/skills' }).first().click();
-                await market.getByRole('button', { name: 'Install skill' }).waitFor();
-                await verifySettingsLayout(page, locale, 'review');
-                await market.getByRole('button', { name: 'Install skill' }).click();
-                await dialog.getByText('$find-skills', { exact: true }).first().waitFor();
-                assert.match(await fs.readFile(path.join(repo, '.xratu/skills/find-skills/SKILL.md'), 'utf8'), /name: find-skills/);
-                await dialog.getByRole('button', { name: 'Find in Marketplace find-skills', exact: true }).click();
-                await market.locator('button.desktop-project-entry').filter({ hasText: 'vercel-labs/skills' }).first().click();
-                await market.getByRole('button', { name: 'Up to date' }).waitFor();
-            }
+            await dialog.getByRole('tab', { name: fa ? /^مهارت ها/ : /^Skills/ }).waitFor();
+            assert.equal(await dialog.getByRole('tab', { name: fa ? 'فروشگاه' : 'Marketplace', exact: true }).count(), 0);
         }
         const saved = await page.evaluate(id => window.workspace.updateProject(id, {
             defaultMode: 'ask', defaultWorkspace: 'worktree',

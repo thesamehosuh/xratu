@@ -1,5 +1,5 @@
 import {
-    BookOpen, Check, ChevronDown, ChevronUp, Layers, Pencil, Play, Plus, RefreshCw, Search, Store, Trash2, Webhook, X,
+    BookOpen, Check, ChevronDown, ChevronUp, Layers, Pencil, Play, Plus, RefreshCw, Search, Trash2, Webhook, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Locale, ProjectedProject, Snapshot } from '../../desktop/shared/contracts';
@@ -13,10 +13,9 @@ import { strings } from '../../desktop/shared/strings';
 import { Dropdown } from './components/Dropdown';
 import { MotionTransitionPanel, useSlidingIndicator } from './components/motion/primitives';
 import { InfoTip, SettingsEmptyState, SettingsRow, SettingsSwitch } from './components/SettingsControls';
-import { DesktopSkillMarketplace } from './DesktopSkillMarketplace';
 import { describeSkill } from './desktopSkillCopy';
 
-type EcoTab = 'market' | 'skills' | 'rules' | 'hooks';
+type EcoTab = 'skills' | 'rules' | 'hooks';
 
 export function DesktopEcosystemSettings({
     language,
@@ -57,7 +56,6 @@ export function DesktopEcosystemSettings({
     // Skills state
     const [skills, setSkills] = useState<DesktopSkillView[]>([]);
     const [skillQuery, setSkillQuery] = useState('');
-    const [marketSkill, setMarketSkill] = useState<DesktopSkillView>();
     const [removeSkill, setRemoveSkill] = useState<string>();
     const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
     const [showNewSkill, setShowNewSkill] = useState(false);
@@ -267,7 +265,6 @@ export function DesktopEcosystemSettings({
                         if (value === selectedProjectId) return;
                         setSkills([]);
                         skillsRevision.current++;
-                        setMarketSkill(undefined);
                         setRemoveSkill(undefined);
                         setSelectedProjectId(value);
                     }}
@@ -301,16 +298,6 @@ export function DesktopEcosystemSettings({
                         <button
                             type="button"
                             role="tab"
-                            aria-selected={tab === 'market'}
-                            className={`desktop-eco-tab${tab === 'market' ? ' active' : ''}`}
-                            onClick={() => { setMarketSkill(undefined); setTab('market'); }}
-                        >
-                            <Store size={13} aria-hidden="true" />
-                            <span>{labels.mcpTabMarketplace}</span>
-                        </button>
-                        <button
-                            type="button"
-                            role="tab"
                             aria-selected={tab === 'rules'}
                             className={`desktop-eco-tab${tab === 'rules' ? ' active' : ''}`}
                             onClick={() => setTab('rules')}
@@ -338,20 +325,6 @@ export function DesktopEcosystemSettings({
 
                 <MotionTransitionPanel activeKey={tab} className="desktop-settings-tab-content">
 
-                {tab === 'market' && (
-                    <DesktopSkillMarketplace key={activeProject?.id} language={language} project={activeProject} skills={skills}
-                        initialSkill={marketSkill} scopePicker={renderProjectScopeBar()}
-                        onInstalled={(next, name) => {
-                            if (selectedScope.current !== activeProject?.id) return;
-                            skillsRevision.current++;
-                            setSkills(next);
-                            setEditingSkill(null);
-                            setShowNewSkill(false);
-                            setSkillQuery(name);
-                            setTab('skills');
-                            setNotice(labels.marketSuccess);
-                        }} />
-                )}
                 {tab === 'skills' && (
                     <>
                         {editingSkill ? (
@@ -486,11 +459,6 @@ export function DesktopEcosystemSettings({
                                                                     <span className={`desktop-eco-pill${skill.source === 'builtin' ? ' is-accent' : ''}`} dir={skill.source === 'builtin' ? 'auto' : 'ltr'}>
                                                                         {skill.source === 'builtin' ? labels.skillSourceBuiltin : skill.source}
                                                                     </span>
-                                                                    {skill.market && <button className="desktop-market-link" dir="ltr"
-                                                                        title={labels.marketFind} aria-label={labels.marketFind + ' ' + skill.name}
-                                                                        onClick={() => { setMarketSkill(skill); setTab('market'); }}>
-                                                                        <Store size={13} />{skill.market.source}
-                                                                    </button>}
                                                                     {skill.shadowed && <span className="desktop-eco-pill">{labels.skillShadowed}</span>}
                                                                 </div>
                                                                 {description && (
@@ -551,7 +519,7 @@ export function DesktopEcosystemSettings({
                                                             </div>
                                                         </div>
                                                         {removeSkill === skill.dirPath && <div className="xratu-settings-subpanel">
-                                                            <strong>{labels.marketRemove}</strong>
+                                                            <strong>{labels.skillRemoveConfirm}</strong>
                                                             <code dir="ltr" className="desktop-eco-endpoint">{skill.dirPath}</code>
                                                             <div className="desktop-eco-actions">
                                                                 <button className="settings-ghost-action" onClick={() => setRemoveSkill(undefined)}>{labels.cancel}</button>

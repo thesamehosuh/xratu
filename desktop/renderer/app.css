@@ -17440,44 +17440,14 @@ button.desktop-project-entry:hover { background: color-mix(in srgb, var(--page-i
 .desktop-project-settings .settings-section-head, .preferences-page .settings-section-head:has(.desktop-section-title-icon) { flex-wrap: wrap; }
 .desktop-settings-scope { max-inline-size: 40%; }
 .desktop-settings-scope bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.desktop-market-review { color: var(--surface-accent); font-weight: 550; }
-.desktop-market-count { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--page-muted); }
-.desktop-skill-market pre {
-    max-block-size: 32vh;
-    overflow: auto;
-    font: 12px/1.6 var(--vscode-editor-font-family, monospace);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--page-ink) 4%, transparent);
-    margin: 0;
-    padding: 12px;
-}
-.desktop-skill-review .desktop-market-toolbar { margin: 0; }
-.desktop-skill-review pre { max-block-size: clamp(110px, 26vh, 360px); }
-.desktop-install-bar {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    justify-items: start;
-    gap: 6px 12px;
-    padding: 12px 16px;
-    border-block-start: 1px solid var(--page-line);
-}
-.desktop-install-bar > :is(code, p) { grid-column: 1 / -1; }
-.desktop-install-bar > :first-child { max-inline-size: 100%; }
 [dir="rtl"] .desktop-project-entry :is(strong,code)[dir="ltr"] { text-align: right; }
-.desktop-skill-market .settings-section-head { flex-wrap: wrap; }
 .desktop-eco-page .desktop-eco-tabs { max-inline-size: 100%; }
 @media (max-width: 640px) {
     .desktop-eco-page .desktop-eco-tab { padding-inline: 5px; font-size: 11px; }
     .desktop-eco-page .desktop-eco-tab svg, .desktop-eco-page .desktop-eco-badge { display: none; }
-    .desktop-skill-market .desktop-project-entry { padding: 10px; gap: 8px; }
 }
 
-.desktop-project-crumb, .desktop-project-identity, .desktop-project-path,
-.desktop-market-toolbar, .desktop-market-source, .desktop-market-link,
-.desktop-market-toolbar .xratu-segmented-btn-label {
+.desktop-project-crumb, .desktop-project-identity, .desktop-project-path {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -17485,7 +17455,7 @@ button.desktop-project-entry:hover { background: color-mix(in srgb, var(--page-i
 }
 .desktop-project-crumb { gap: 12px; color: var(--page-muted); }
 .desktop-project-crumb h2 { color: var(--page-ink); }
-.desktop-project-crumb button, .desktop-project-path, .desktop-market-link, .desktop-icon-trigger {
+.desktop-project-crumb button, .desktop-project-path, .desktop-icon-trigger {
     color: var(--page-muted);
     border: 0;
     font: inherit;
@@ -17494,7 +17464,7 @@ button.desktop-project-entry:hover { background: color-mix(in srgb, var(--page-i
     cursor: pointer;
 }
 .desktop-project-crumb button { white-space: nowrap; }
-.desktop-project-crumb button:hover, .desktop-project-path:hover, .desktop-market-link:hover { color: var(--surface-accent); }
+.desktop-project-crumb button:hover, .desktop-project-path:hover { color: var(--surface-accent); }
 .desktop-project-identity { gap: 16px; padding-block: 4px 10px; }
 .desktop-project-identity .xratu-settings-row-main { flex: 1; min-inline-size: 0; gap: 5px; }
 .desktop-project-identity strong { font-size: 19px; line-height: 1.4; letter-spacing: -0.02em; overflow-wrap: anywhere; }
@@ -17516,19 +17486,6 @@ button.desktop-project-entry:hover { background: color-mix(in srgb, var(--page-i
 }
 .desktop-project-identity .xratu-monogram-badge { inline-size: 46px; block-size: 46px; border-radius: 12px; font-size: 18px; }
 .desktop-project-settings .desktop-section-title-icon { color: var(--page-muted); }
-.desktop-skill-market .settings-section-head button:first-child { margin-inline-start: 0; }
-.desktop-market-toolbar { justify-content: space-between; gap: 10px; margin-block: 4px 12px; }
-.desktop-market-toolbar strong { font-size: 13px; }
-.desktop-market-link { font-size: 12px; gap: 3px; }
-.desktop-market-rank { inline-size: 3ch; text-align: center; font-variant-numeric: tabular-nums; color: var(--page-muted); font-size: 12px; }
-.desktop-skill-market svg.desktop-market-history { flex: none; width: 68px; height: 24px; color: var(--surface-accent); opacity: .7; }
-.desktop-market-source { font-size: 12px; color: var(--page-muted); overflow-wrap: anywhere; }
-.desktop-market-source svg { color: var(--surface-accent); flex: none; }
-.desktop-market-count { min-inline-size: 70px; justify-content: flex-end; white-space: nowrap; }
-.desktop-skill-market .desktop-market-review { color: var(--page-muted); display: inline-flex; }
-.desktop-skill-market button:hover .desktop-market-review { color: var(--surface-accent); }
-.desktop-skill-market .desktop-project-entry { padding-block: 10px; }
-.desktop-skill-market .desktop-project-entry strong { font-size: 13px; font-weight: 580; }
 .desktop-eco-page .xratu-skills-toolbar .xratu-eco-project-scope-inline { margin: 0; max-inline-size: 35%; }
 .desktop-eco-page .xratu-skills-toolbar .xratu-eco-project-scope-label { display: none; }
 .desktop-app .desktop-settings-content :is(.desktop-project-settings,.desktop-eco-page) .xratu-skills-search {
@@ -17543,12 +17500,9 @@ button.desktop-project-entry:hover { background: color-mix(in srgb, var(--page-i
 }
 .desktop-eco-page .xratu-skills-search input { min-inline-size: 0; }
 @media (max-width: 700px) {
-    .desktop-market-history, .desktop-project-open span, .desktop-market-toolbar .xratu-segmented-btn-label svg { display: none; }
-    .desktop-market-count { min-inline-size: unset; }
-    .desktop-skill-market .desktop-project-entry .xratu-monogram-badge { inline-size: 28px; block-size: 28px; font-size: 12px; }
+    .desktop-project-open span { display: none; }
     .desktop-eco-page .xratu-skills-toolbar { gap: 6px; flex-wrap: wrap; }
     .desktop-eco-page .xratu-skills-toolbar .xratu-eco-project-scope-inline { max-inline-size: 30%; }
-    .desktop-market-rank { inline-size: 2ch; }
     .desktop-project-identity { gap: 12px; }
 }
 .desktop-icon-choices {

@@ -75,7 +75,6 @@ import { MihomoManager } from './mihomo-manager';
 import { TerminalManager } from './terminal-manager';
 import { Threads } from './threads';
 import { ImportedHistory } from './history-import';
-import { SkillMarketplace } from './skill-marketplace';
 import { EcosystemManager } from './ecosystem-manager';
 import { UsageLedger } from './usage-ledger';
 import { PullRequestManager } from './pr-manager';
@@ -153,7 +152,6 @@ function subscribeEvents(listener: (event: ServiceEvent) => void): () => void {
 
 let currentLocale = boot[1];
 const store = new ProjectStore(...boot);
-const skillMarketplace = new SkillMarketplace();
 const ecosystem = new EcosystemManager(boot[0], {
     seal: async (ownerId, endpoint, key) => {
         const res = await keyring({ operation: 'seal', payload: { ownerId, endpoint, key } });
@@ -1563,21 +1561,6 @@ async function handleInner(command: Command, external?: ExternalCallContext, sig
     }
     if (command.type === 'detectMcpInstall') {
         return ecosystem.detectMarketplaceInstall(command.id);
-    }
-    if (command.type === 'browseSkills' || command.type === 'previewSkill' || command.type === 'installSkill') {
-        if (external) return { status: 'error', code: 'invalidRequest' };
-        const id = command.type !== 'browseSkills' && command.projectId;
-        const project = id ? await store.getProject(id) : undefined;
-        if (id && (!project || project.scratch)) return { status: 'error', code: 'invalidRequest' };
-        const writing = command.type === 'installSkill' && command.scope === 'project';
-        if (writing && (!project || !await folderReady(project.path))) return { status: 'error', code: 'folderUnavailable' };
-        const release = writing && project ? threads.tryAcquireCheckoutLease(project.path) : undefined;
-        if (writing && !release) return { status: 'error', code: 'turnBusy' };
-        try {
-            const result = await skillMarketplace.handle(command, project?.path);
-            if (result) return result;
-            return { status: 'skillsState', skills: ecosystem.listSkillViews(project?.path, await store.getDisabledSkills()) };
-        } finally { release?.(); }
     }
     if (command.type === 'listSkills') {
         const project = command.projectId ? await store.getProject(command.projectId) : undefined;

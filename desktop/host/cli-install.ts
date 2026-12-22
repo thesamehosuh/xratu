@@ -189,7 +189,6 @@ export function refreshCliInstallation(options: CliInstallOptions): { generation
     verifiedManifest(path.join(source, 'integrations', 'hermes', 'controls'));
     const owned: Record<string, string> = {
         'xratu-cli.cjs': hash(fs.readFileSync(path.join(source, 'xratu-cli.cjs'))),
-        ...(fs.existsSync(path.join(source, 'safe_directory.node')) ? { 'safe_directory.node': hash(fs.readFileSync(path.join(source, 'safe_directory.node'))) } : {}),
         ...filesIn(source, 'bundled-skills'), ...filesIn(source, 'integrations/hermes'),
     };
     const descriptor = JSON.stringify(runtime);

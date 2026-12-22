@@ -25,7 +25,7 @@ import {
 } from './workbench-contracts';
 import {
     ecosystemCommands, ecosystemReplies,
-    type BrowseSkills, type CreateSkillInput, type DesktopHookEntry, type McpServerPayload, type SetProjectTrustInput, type TestHookInput,
+    type CreateSkillInput, type DesktopHookEntry, type McpServerPayload, type SetProjectTrustInput, type TestHookInput,
 } from './ecosystem-contracts';
 import {
     cliEngineId, engineConfig, orchestrationCommands, orchestrationReplies,
@@ -447,9 +447,6 @@ export const channels = {
     restartMcpServer: 'workspace:restart-mcp-server',
     loadMcpMarketplace: 'workspace:load-mcp-marketplace',
     detectMcpInstall: 'workspace:detect-mcp-install',
-    browseSkills: 'workspace:browse-skills',
-    previewSkill: 'workspace:preview-skill',
-    installSkill: 'workspace:install-skill',
     listSkills: 'workspace:list-skills',
     toggleSkill: 'workspace:toggle-skill',
     createSkill: 'workspace:create-skill',
@@ -646,9 +643,6 @@ export interface WorkspaceBridge {
     restartMcpServer(name: string, projectId?: string): Promise<BridgeReply>;
     loadMcpMarketplace(query?: string, force?: boolean): Promise<BridgeReply>;
     detectMcpInstall(id: string): Promise<BridgeReply>;
-    browseSkills(input: BrowseSkills): Promise<BridgeReply>;
-    previewSkill(source: string, skillId: string, projectId?: string): Promise<BridgeReply>;
-    installSkill(token: string, scope: 'project' | 'global', projectId?: string, replaceRevision?: string): Promise<BridgeReply>;
     listSkills(projectId?: string): Promise<BridgeReply>;
     toggleSkill(id: string, enabled: boolean, projectId?: string): Promise<BridgeReply>;
     createSkill(input: CreateSkillInput): Promise<BridgeReply>;

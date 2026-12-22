@@ -9,8 +9,6 @@ files:
   - THIRD_PARTY_NOTICES.txt
   - desktop/T3-CODE-LICENSE.txt
   - desktop/renderer/assets/OFL-Vazirmatn.txt
-asarUnpack:
-  - "**/*.node"
 extraResources:
   - from: node_modules/react/LICENSE
     to: licenses/react.txt

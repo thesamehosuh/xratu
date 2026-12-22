@@ -321,7 +321,7 @@ export function DesktopSettingsModal({
                     id: 'ecosystem' as const,
                     label: labels.settingsEcosystem,
                     icon: Blocks,
-                    keywords: 'skills.sh marketplace فروشگاه skills rules instructions global hooks agents.md claude.md pretooluse posttooluse stop notification مهارت قوانین دستورالعمل سراسری هوک',
+                    keywords: 'skills rules instructions global hooks agents.md claude.md pretooluse posttooluse stop notification مهارت قوانین دستورالعمل سراسری هوک',
                 },
                 {
                     id: 'network' as const,

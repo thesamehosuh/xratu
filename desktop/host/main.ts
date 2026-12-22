@@ -28,9 +28,7 @@ import {
     saveProjectApprovalRulesCmd, saveProjectScriptsCmd, searchProjectContentCmd,
     terminalCreateCmd, terminalKillCmd, terminalListCmd, terminalResizeCmd, terminalWriteCmd,
 } from '../shared/workbench-contracts';
-import {
-    browseSkillsCmd, previewSkillCmd, installSkillCmd,
-    createSkillCmd, deleteSkillCmd, detectMcpInstallCmd, getInstructionsCmd, listHooksCmd,
+import { createSkillCmd, deleteSkillCmd, detectMcpInstallCmd, getInstructionsCmd, listHooksCmd,
     listMcpStateCmd, listSkillsCmd, listSlashCommandsCmd, loadMcpMarketplaceCmd, readSkillCmd, restartMcpServerCmd,
     saveGlobalInstructionsCmd, saveHooksCmd, saveMcpServersCmd, saveSkillCmd, setProjectTrustCmd, testHookCmd,
     toggleSkillCmd,
@@ -798,9 +796,6 @@ function installIpc() {
         [channels.restartMcpServer, restartMcpServerCmd],
         [channels.loadMcpMarketplace, loadMcpMarketplaceCmd],
         [channels.detectMcpInstall, detectMcpInstallCmd],
-        [channels.browseSkills, browseSkillsCmd],
-        [channels.previewSkill, previewSkillCmd],
-        [channels.installSkill, installSkillCmd],
         [channels.listSkills, listSkillsCmd],
         [channels.toggleSkill, toggleSkillCmd],
         [channels.createSkill, createSkillCmd],
