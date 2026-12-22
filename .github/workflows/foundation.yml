@@ -127,7 +127,7 @@ jobs:
           if [[ -e "$RUNNER_TEMP/xratu-window-test.keychain-db" ]]; then
             security delete-keychain "$RUNNER_TEMP/xratu-window-test.keychain-db"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: xratu-installer-${{ matrix.os }}-${{ matrix.arch }}
           retention-days: 7
