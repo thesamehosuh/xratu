@@ -73,7 +73,7 @@ class SetupTests(unittest.TestCase):
               patch.object(SETUP, 'catalog', side_effect=self.catalogs()),
               patch.object(SETUP, 'choose', side_effect=['xratu','fixture-provider']),
               patch.object(SETUP, 'prompt_model_selection', return_value='fixture-model'),
-              patch.object(SETUP, 'deactivate_provider', side_effect=OSError('cleanup')),
+              patch.object(SETUP, 'persist_model_selection', side_effect=OSError('cleanup')),
               patch.object(SETUP, 'note_setup_failure') as failure):
             PROFILE.model_setup_flow(config)
         failure.assert_not_called()
@@ -96,10 +96,10 @@ class SetupTests(unittest.TestCase):
              patch.object(SETUP,'choose',side_effect=['xratu','fixture-provider']), \
              patch.object(SETUP,'prompt_model_selection',return_value='new-model'), \
              patch.object(SETUP,'atomic_config_replace',side_effect=OSError('write failed')), \
-             patch.object(SETUP,'deactivate_provider') as deactivate:
+             patch.object(SETUP,'persist_model_selection') as persist:
             PROFILE.model_setup_flow(load_config())
         self.assertEqual(get_config_path().read_bytes(), original)
-        deactivate.assert_not_called()
+        persist.assert_not_called()
 
     def test_model_catalog_is_fetched_for_the_selected_native_provider(self):
         result=CLIENT.catalog('xratu')

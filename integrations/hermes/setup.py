@@ -5,11 +5,10 @@ import os
 
 from hermes_cli.auth_model_picker import prompt_model_selection
 from hermes_cli.config import atomic_config_replace, get_config_path, read_user_config_raw, clear_model_endpoint_credentials
-from hermes_cli.model_setup import note_setup_failure
+from hermes_cli.model_setup import note_setup_failure, persist_model_selection
 
 from .client import catalog, inspect_server
 from .proxy_i18n import translator
-from hermes_cli.auth import deactivate_provider
 
 
 def choose(title, rows, current=None):
@@ -72,7 +71,7 @@ def configure(config, current_model='', args=None):
         chain = [engine,provider,model] if len(choices)>1 else [engine,model]
         print(t('setup_selected', chain=' → '.join(chain)))
         try:
-            deactivate_provider()
+            persist_model_selection(model, 'xratu', base_url='process://xratu', api_mode='chat_completions')
         except (RuntimeError, ValueError, OSError) as error:
             print(t('setup_cleanup_failed', error=error))
         # Hermes follows this hook with its own reasoning picker. Keeping that

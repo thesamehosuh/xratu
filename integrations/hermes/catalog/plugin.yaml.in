@@ -1,6 +1,7 @@
 name: xratu
 kind: standalone
 version: @VERSION@
+requires_hermes: ">=0.23.5"
 description: Use Xratu engines from /model and choose a proxy per chat with /proxy
 author: Xratu
 license: Apache-2.0
