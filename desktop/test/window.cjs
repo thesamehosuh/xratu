@@ -336,8 +336,7 @@ test('clean profile starts in Persian with Vazirmatn, bundled skills and the cur
 
         const skills = await page.evaluate(() => window.workspace.listSkills());
         assert.deepEqual(skills.skills.filter((skill) => skill.source === 'builtin').map((skill) => skill.name).sort(), [
-            'finglish-normalize', 'iran-connectivity-fallback', 'iran-dev-access', 'iranian-marketplaces',
-            'jalali-dates', 'local-llm-low-ram', 'native-downloads', 'natural-farsi', 'qa-review', 'xratu-proxy',
+            'iranian-marketplaces', 'jalali-dates', 'native-downloads', 'natural-farsi', 'qa-review', 'xratu-proxy',
         ]);
         const writingSkill = await page.evaluate(() => window.workspace.readSkill('builtin://natural-farsi'));
         assert.match(writingSkill.content, /Natural Farsi writing/);
