@@ -125,12 +125,12 @@ test('bundled skill resources and MCP defaults respect overrides and existing pr
         const qa = resolveSkillForRun(undefined, 'qa-review', undefined, tmp);
         assert.equal(qa.status === 'ok' && qa.skill.dirPath, 'builtin://qa-review');
 
-        const globalDownloads = path.join(tmp, '.agents', 'skills', 'native-downloads');
+        const globalDownloads = path.join(tmp, '.agents', 'skills', 'xratu-downloads');
         await fs.mkdir(globalDownloads, { recursive: true });
-        await fs.writeFile(path.join(globalDownloads, 'SKILL.md'), '---\nname: native-downloads\ndescription: Extension commands\n---\nUse start_download.');
-        const managed = resolveSkillForRun(undefined, 'native-downloads', undefined, tmp, new Set(['native-downloads']));
-        assert.equal(managed.status === 'ok' && managed.skill.dirPath, 'builtin://native-downloads');
-        assert.match(readSkillRaw('builtin://native-downloads') ?? '', /download_file/);
+        await fs.writeFile(path.join(globalDownloads, 'SKILL.md'), '---\nname: xratu-downloads\ndescription: Extension commands\n---\nUse start_download.');
+        const managed = resolveSkillForRun(undefined, 'xratu-downloads', undefined, tmp, new Set(['xratu-downloads']));
+        assert.equal(managed.status === 'ok' && managed.skill.dirPath, 'builtin://xratu-downloads');
+        assert.match(readSkillRaw('builtin://xratu-downloads') ?? '', /download_file/);
 
         const project = path.join(tmp, 'checkout with spaces');
         const projectSkill = path.join(project, '.xratu', 'skills', 'natural-farsi');

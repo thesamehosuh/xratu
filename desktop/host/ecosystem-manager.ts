@@ -188,8 +188,8 @@ async function fetchJsonProxied(url: string, timeoutMs: number): Promise<{ paylo
     }
 }
 
-// The global VS Code download skill can reference tools only the extension ships.
-const desktopBundledSkills = new Set(['native-downloads']);
+// Prefer the bundled desktop download skill over stale global copies.
+const desktopBundledSkills = new Set(['xratu-downloads']);
 
 export class EcosystemManager {
     private readonly vault: DesktopMcpSecretVault;
