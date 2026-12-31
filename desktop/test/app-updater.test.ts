@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import {
     AppUpdater,
     buildCleanAppImageRelaunchEnv,
+    buildMissedReleaseNotes,
     isAllowedUpdateUrl,
     parseContentRange,
     PASSIVE_CHECK_COOLDOWN_MS,
@@ -433,6 +434,120 @@ test('scripts/generate-release-manifest.mjs produces valid SHA256SUMS.txt and la
     const sums = await readFile(path.join(tmpDir, 'SHA256SUMS.txt'), 'utf8');
     assert.ok(sums.includes(`${sha256Hex(winBytes)}  xratu-0.2.0-win-x64.exe`));
     assert.ok(sums.includes(`${sha256Hex(appImageBytes)}  xratu-0.2.0-linux-x64.AppImage`));
+});
+
+test('scripts/generate-release-manifest.mjs writes release-history.json merged newest-first', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-history-gen-'));
+    t.after(async () => rm(tmpDir, { recursive: true, force: true }));
+
+    const artifactsDir = path.join(tmpDir, 'artifacts');
+    await mkdir(artifactsDir, { recursive: true });
+    await writeFile(path.join(artifactsDir, 'xratu-0.3.0-win-x64.exe'), 'installer');
+    const notesPath = path.join(tmpDir, 'notes.md');
+    await writeFile(notesPath, '**v0.3.0** · 1 change\n\n### Fixes\n- Latest fix.');
+    const historyPath = path.join(tmpDir, 'previous-history.json');
+    await writeFile(historyPath, JSON.stringify([
+        {
+            version: '0.1.0',
+            tag: 'v0.1.0',
+            releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.1.0',
+            notes: '**v0.1.0** · Initial release.',
+        },
+        {
+            version: '0.2.0',
+            tag: 'v0.2.0',
+            releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.2.0',
+            notes: '**v0.2.0** · Mid release.',
+        },
+    ]));
+
+    const scriptPath = path.resolve(process.cwd(), 'scripts', 'generate-release-manifest.mjs');
+    await execFileAsync(process.execPath, [
+        scriptPath,
+        '--dir', artifactsDir,
+        '--tag', 'v0.3.0',
+        '--repo', 'thesamehosuh/xratu',
+        '--notes-file', notesPath,
+        '--history-file', historyPath,
+    ]);
+
+    const history = JSON.parse(await readFile(path.join(artifactsDir, 'release-history.json'), 'utf8'));
+    assert.deepEqual(history.map((entry: { version: string }) => entry.version), ['0.3.0', '0.2.0', '0.1.0']);
+    assert.match(history[0].notes, /Latest fix/);
+    const sums = await readFile(path.join(artifactsDir, 'SHA256SUMS.txt'), 'utf8');
+    assert.doesNotMatch(sums, /release-history\.json/);
+});
+
+test('buildMissedReleaseNotes keeps every version between current and latest, newest first', () => {
+    const notes = buildMissedReleaseNotes({
+        schemaVersion: 1,
+        version: '0.3.0',
+        tag: 'v0.3.0',
+        publishedAt: '2026-12-31T00:00:00Z',
+        releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.3.0',
+        notes: '**v0.3.0** · latest',
+        assets: {},
+    }, '0.1.0', [
+        { version: '0.1.5', tag: 'v0.1.5', releaseUrl: 'https://example.test/v0.1.5', notes: 'skipped middle' },
+        { version: '0.1.0', tag: 'v0.1.0', releaseUrl: 'https://example.test/v0.1.0', notes: 'already installed' },
+        { version: '0.3.0', tag: 'v0.3.0', releaseUrl: 'https://example.test/v0.3.0', notes: 'stale history copy' },
+        { version: '0.4.0', tag: 'v0.4.0', releaseUrl: 'https://example.test/v0.4.0', notes: 'newer than manifest' },
+    ]);
+    assert.deepEqual(notes.map((entry) => entry.version), ['0.3.0', '0.1.5']);
+    assert.equal(notes[0].notes, '**v0.3.0** · latest');
+});
+
+test('AppUpdater exposes missed release notes from release-history.json', async (t) => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'xratu-history-updater-'));
+    t.after(async () => {
+        applyNetworkConfig(defaultNetworkConfig);
+        await rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const server = http.createServer((req, res) => {
+        const urlPath = req.url ?? '/';
+        if (urlPath === '/latest.json') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                schemaVersion: 1,
+                version: '0.3.0',
+                tag: 'v0.3.0',
+                publishedAt: '2026-12-31T00:00:00Z',
+                releaseUrl: 'https://github.com/thesamehosuh/xratu/releases/tag/v0.3.0',
+                notes: 'Latest notes.',
+                assets: {},
+            }));
+            return;
+        }
+        if (urlPath === '/release-history.json') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify([
+                { version: '0.2.0', tag: 'v0.2.0', releaseUrl: 'https://example.test/v0.2.0', notes: 'Middle notes.' },
+                { version: '0.1.0', tag: 'v0.1.0', releaseUrl: 'https://example.test/v0.1.0', notes: 'Old notes.' },
+            ]));
+            return;
+        }
+        res.writeHead(404);
+        res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(async () => {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+
+    const port = (server.address() as AddressInfo).port;
+    applyNetworkConfig({ ...defaultNetworkConfig, offline: false });
+    const updater = new AppUpdater(path.join(tmpDir, 'profile'), () => undefined, {
+        currentVersion: '0.1.0',
+        manifestUrl: `http://127.0.0.1:${port}/latest.json`,
+        platform: 'linux',
+        arch: 'x64',
+        env: { APPIMAGE: path.join(tmpDir, 'Xratu.AppImage') },
+    });
+    const state = await updater.check({ force: true, silent: false });
+    assert.deepEqual(state.releaseNotes?.map((entry) => entry.version), ['0.3.0', '0.2.0']);
+    assert.equal(state.releaseNotes?.[0].notes, 'Latest notes.');
+    assert.equal(state.releaseNotes?.[1].notes, 'Middle notes.');
 });
 
 test('buildCleanAppImageRelaunchEnv strips stale AppImage FUSE mount variables without touching system paths', () => {

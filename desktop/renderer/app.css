@@ -9813,6 +9813,33 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   background: color-mix(in srgb, var(--page-ink) 3%, transparent);
 }
 
+.xratu-update-release + .xratu-update-release {
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid color-mix(in srgb, var(--page-line) 85%, transparent);
+}
+
+.xratu-update-release-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 4px;
+}
+
+.xratu-update-release-version {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--surface-accent);
+}
+
+.xratu-update-release .xratu-update-changelog-md h1:first-child,
+.xratu-update-release .xratu-update-changelog-md h2:first-child,
+.xratu-update-release .xratu-update-changelog-md h3:first-child {
+  margin-block-start: 0;
+}
+
 .xratu-update-changelog-md {
   font-size: 12px;
   line-height: 1.55;

@@ -6,12 +6,19 @@
  * Xratu via https://github.com/<owner>/<repo>/releases/latest/download/latest.json
  * so update checks hit GitHub's static CDN and never incur api.github.com rate limits.
  *
+ * Also writes release-history.json (newest first) containing the release notes of
+ * this version plus any older releases supplied via --history-file (previous
+ * release-history.json) or --releases-file (GitHub Releases API payload), so the
+ * updater can show every missed version's notes.
+ *
  * Usage:
  *   node scripts/generate-release-manifest.mjs \
  *     --dir release-artifacts \
  *     --tag v0.1.0 \
  *     --repo thesamehosuh/xratu \
  *     [--notes-file release-notes.md] \
+ *     [--history-file release-history.json] \
+ *     [--releases-file github-releases.json] \
  *     [--published-at 2026-01-01T00:00:00Z]
  */
 
@@ -28,6 +35,8 @@ function parseArgs(argv) {
         tag: '',
         repo: 'thesamehosuh/xratu',
         notesFile: '',
+        historyFile: '',
+        releasesFile: '',
         publishedAt: new Date().toISOString(),
         downloadBaseUrl: '',
     };
@@ -41,6 +50,8 @@ function parseArgs(argv) {
         else if (arg === '--tag') out.tag = next();
         else if (arg === '--repo') out.repo = next();
         else if (arg === '--notes-file') out.notesFile = next();
+        else if (arg === '--history-file') out.historyFile = next();
+        else if (arg === '--releases-file') out.releasesFile = next();
         else if (arg === '--published-at') out.publishedAt = next();
         else if (arg === '--download-base-url') out.downloadBaseUrl = next();
         else throw new Error(`Unknown argument: ${arg}`);
@@ -61,6 +72,96 @@ async function sha256File(filePath) {
         stream.on('error', reject);
         stream.on('end', () => resolve(hash.digest('hex')));
     });
+}
+
+function parseSemver(raw) {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(raw).trim());
+    if (!match) return null;
+    return {
+        major: Number.parseInt(match[1], 10),
+        minor: Number.parseInt(match[2], 10),
+        patch: Number.parseInt(match[3], 10),
+        prerelease: match[4] ? match[4].split('.') : [],
+    };
+}
+
+function compareSemver(aRaw, bRaw) {
+    const a = parseSemver(aRaw);
+    const b = parseSemver(bRaw);
+    if (!a || !b) return 0;
+    if (a.major !== b.major) return a.major > b.major ? 1 : -1;
+    if (a.minor !== b.minor) return a.minor > b.minor ? 1 : -1;
+    if (a.patch !== b.patch) return a.patch > b.patch ? 1 : -1;
+    if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
+    if (a.prerelease.length === 0) return 1;
+    if (b.prerelease.length === 0) return -1;
+    const len = Math.max(a.prerelease.length, b.prerelease.length);
+    for (let i = 0; i < len; i += 1) {
+        const ai = a.prerelease[i];
+        const bi = b.prerelease[i];
+        if (ai === undefined) return -1;
+        if (bi === undefined) return 1;
+        if (ai === bi) continue;
+        const aNum = /^\d+$/.test(ai);
+        const bNum = /^\d+$/.test(bi);
+        if (aNum && bNum) return Number.parseInt(ai, 10) > Number.parseInt(bi, 10) ? 1 : -1;
+        if (aNum) return -1;
+        if (bNum) return 1;
+        return ai > bi ? 1 : -1;
+    }
+    return 0;
+}
+
+function normalizeHistoryEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const version = typeof raw.version === 'string' ? raw.version.trim() : '';
+    const tag = typeof raw.tag === 'string' ? raw.tag.trim() : '';
+    const releaseUrl = typeof raw.releaseUrl === 'string' ? raw.releaseUrl.trim() : '';
+    const notes = typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 16_000) : '';
+    if (!parseSemver(version) || !tag || !releaseUrl || !notes) return null;
+    return { version, tag, releaseUrl, notes };
+}
+
+async function loadHistoryEntries(opts, repo) {
+    const byVersion = new Map();
+    if (opts.historyFile) {
+        try {
+            const raw = JSON.parse(await readFile(path.resolve(opts.historyFile), 'utf8'));
+            if (Array.isArray(raw)) {
+                for (const item of raw) {
+                    const entry = normalizeHistoryEntry(item);
+                    if (entry) byVersion.set(entry.version, entry);
+                }
+            }
+        } catch {
+            // Missing/invalid history file is non-fatal.
+        }
+    }
+    if (opts.releasesFile) {
+        try {
+            const raw = JSON.parse(await readFile(path.resolve(opts.releasesFile), 'utf8'));
+            if (Array.isArray(raw)) {
+                for (const release of raw) {
+                    if (!release || typeof release !== 'object' || release.draft) continue;
+                    const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
+                    const match = SEMVER_TAG_RE.exec(tag);
+                    if (!match) continue;
+                    const entry = normalizeHistoryEntry({
+                        version: match[1],
+                        tag,
+                        releaseUrl: typeof release.html_url === 'string' && release.html_url
+                            ? release.html_url
+                            : `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`,
+                        notes: typeof release.body === 'string' ? release.body : '',
+                    });
+                    if (entry && !byVersion.has(entry.version)) byVersion.set(entry.version, entry);
+                }
+            }
+        } catch {
+            // Missing/invalid GitHub releases payload is non-fatal.
+        }
+    }
+    return byVersion;
 }
 
 function classifyAsset(filename) {
@@ -105,7 +206,7 @@ async function run() {
     const assets = {};
 
     for (const name of entries) {
-        if (name === 'SHA256SUMS.txt' || name === 'latest.json') continue;
+        if (name === 'SHA256SUMS.txt' || name === 'latest.json' || name === 'release-history.json') continue;
         const abs = path.join(dir, name);
         const info = await stat(abs);
         if (!info.isFile()) continue;
@@ -146,10 +247,19 @@ async function run() {
         assets,
     };
 
+    const historyByVersion = await loadHistoryEntries(opts, opts.repo);
+    if (notes) {
+        historyByVersion.set(version, { version, tag: opts.tag, releaseUrl, notes });
+    }
+    const history = [...historyByVersion.values()]
+        .sort((a, b) => compareSemver(b.version, a.version))
+        .slice(0, 64);
+
     await writeFile(path.join(dir, 'SHA256SUMS.txt'), `${checksumLines.join('\n')}\n`, 'utf8');
     await writeFile(path.join(dir, 'latest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    await writeFile(path.join(dir, 'release-history.json'), `${JSON.stringify(history, null, 2)}\n`, 'utf8');
 
-    console.log(`Generated SHA256SUMS.txt (${checksumLines.length} files) and latest.json (${Object.keys(assets).length} platforms) for ${opts.tag}`);
+    console.log(`Generated SHA256SUMS.txt (${checksumLines.length} files), latest.json (${Object.keys(assets).length} platforms), and release-history.json (${history.length} versions) for ${opts.tag}`);
 }
 
 run().catch((err) => {

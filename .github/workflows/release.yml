@@ -150,6 +150,8 @@ jobs:
           path: release-artifacts
           merge-multiple: true
       - name: Generate release notes, SHA256SUMS.txt, and latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           node scripts/generate-release-notes.mjs \
@@ -161,11 +163,19 @@ jobs:
           if [ -s release-summary.md ]; then
             NOTES_ARGS=(--notes-file release-summary.md)
           fi
+          HISTORY_ARGS=()
+          if gh release download --pattern release-history.json --dir . --clobber >/dev/null 2>&1; then
+            HISTORY_ARGS+=(--history-file release-history.json)
+          fi
+          if gh api "repos/${{ github.repository }}/releases?per_page=100" > release-api.json 2>/dev/null; then
+            HISTORY_ARGS+=(--releases-file release-api.json)
+          fi
           node scripts/generate-release-manifest.mjs \
             --dir release-artifacts \
             --tag "$TAG" \
             --repo "${{ github.repository }}" \
-            "${NOTES_ARGS[@]}"
+            "${NOTES_ARGS[@]}" \
+            "${HISTORY_ARGS[@]}"
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

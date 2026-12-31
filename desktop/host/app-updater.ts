@@ -18,14 +18,17 @@ import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
 import type { ServiceEventPayload } from '../shared/thread-contracts';
 import {
+    compareSemver,
     isNewerVersion,
     resolvePlatformAssetKey,
     updateManifestSchema,
+    updateReleaseHistorySchema,
     type AppUpdateState,
     type UpdateAsset,
     type UpdateInstallKind,
     type UpdateManifest,
     type UpdatePlatformKey,
+    type UpdateReleaseEntry,
 } from '../shared/updater-contracts';
 import {
     XRATU_APP_VERSION,
@@ -37,6 +40,8 @@ import { readFileUtf8WithRetry, renameWithRetry } from './fs-retry';
 
 export const PASSIVE_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 256 * 1024;
+const MAX_HISTORY_BYTES = 256 * 1024;
+const HISTORY_TIMEOUT_MS = 10_000;
 const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024; // 1 GiB safety ceiling
 const MAX_REDIRECTS = 6;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -181,6 +186,8 @@ interface PersistedUpdateCache {
     etag?: string;
     checkedAt?: number;
     manifest?: UpdateManifest;
+    history?: UpdateReleaseEntry[];
+    historyVersion?: string;
     staged?: {
         version: string;
         filename: string;
@@ -371,6 +378,30 @@ export async function swapAppImageAtomic(stagedPath: string, targetAppImagePath:
     return { backupPath };
 }
 
+export function buildMissedReleaseNotes(
+    manifest: UpdateManifest,
+    currentVersion: string,
+    history?: UpdateReleaseEntry[],
+): UpdateReleaseEntry[] {
+    if (!isNewerVersion(manifest.version, currentVersion)) return [];
+    const entries = new Map<string, UpdateReleaseEntry>();
+    for (const entry of history ?? []) {
+        if (!entry.notes.trim()) continue;
+        if (!isNewerVersion(entry.version, currentVersion)) continue;
+        if (isNewerVersion(entry.version, manifest.version)) continue;
+        entries.set(entry.version, entry);
+    }
+    if (manifest.notes?.trim()) {
+        entries.set(manifest.version, {
+            version: manifest.version,
+            tag: manifest.tag,
+            releaseUrl: manifest.releaseUrl,
+            notes: manifest.notes,
+        });
+    }
+    return [...entries.values()].sort((a, b) => compareSemver(b.version, a.version));
+}
+
 export class AppUpdater {
     private readonly updatesRoot: string;
     private readonly stagingDir: string;
@@ -452,8 +483,15 @@ export class AppUpdater {
             const raw = JSON.parse(await readFileUtf8WithRetry(this.cachePath)) as PersistedUpdateCache;
             if (!raw || typeof raw !== 'object') return;
             const parsedManifest = raw.manifest ? updateManifestSchema.safeParse(raw.manifest) : null;
+            const parsedHistory = raw.history ? updateReleaseHistorySchema.safeParse(raw.history) : null;
             if (parsedManifest?.success) {
-                this.cache = { ...raw, manifest: parsedManifest.data };
+                const { historyVersion: rawHistoryVersion, ...rest } = raw as PersistedUpdateCache & Record<string, unknown>;
+                this.cache = {
+                    ...rest,
+                    manifest: parsedManifest.data,
+                    history: parsedHistory?.success ? parsedHistory.data : undefined,
+                    historyVersion: typeof rawHistoryVersion === 'string' ? rawHistoryVersion : undefined,
+                };
                 this.activeManifest = parsedManifest.data;
                 await this.reconcileManifest(parsedManifest.data, raw.checkedAt, false);
             } else {
@@ -472,6 +510,8 @@ export class AppUpdater {
                 ...(normalizeEtag(this.cache.etag ?? null) ? { etag: normalizeEtag(this.cache.etag ?? null) } : {}),
                 ...(typeof this.cache.checkedAt === 'number' ? { checkedAt: this.cache.checkedAt } : {}),
                 ...(this.cache.manifest ? { manifest: this.cache.manifest } : {}),
+                ...(this.cache.history ? { history: this.cache.history } : {}),
+                ...(this.cache.historyVersion ? { historyVersion: this.cache.historyVersion } : {}),
                 ...(this.cache.staged ? { staged: this.cache.staged } : {}),
                 ...(this.cache.partial ? { partial: this.cache.partial } : {}),
             };
@@ -575,6 +615,7 @@ export class AppUpdater {
         const asset = key ? manifest.assets[key] : undefined;
         this.activeManifest = manifest;
         this.activeAsset = asset ?? null;
+        const missedReleaseNotes = buildMissedReleaseNotes(manifest, this.currentVersion, this.cache.history);
 
         const base: AppUpdateState = {
             currentVersion: this.currentVersion,
@@ -585,6 +626,7 @@ export class AppUpdater {
             publishedAt: manifest.publishedAt,
             releaseUrl: manifest.releaseUrl,
             ...(manifest.notes ? { notes: manifest.notes } : {}),
+            ...(missedReleaseNotes.length > 0 ? { releaseNotes: missedReleaseNotes } : {}),
             platformKey: key,
             downloadedBytes: 0,
         };
@@ -729,6 +771,46 @@ export class AppUpdater {
         return this.getState();
     }
 
+    private historyUrl(): string | null {
+        try {
+            return new URL('release-history.json', this.manifestUrl).href;
+        } catch {
+            return null;
+        }
+    }
+
+    private async fetchReleaseHistory(manifest: UpdateManifest): Promise<void> {
+        const url = this.historyUrl();
+        if (!url) return;
+        this.cache.historyVersion = manifest.version;
+        try {
+            const timeout = AbortSignal.timeout(HISTORY_TIMEOUT_MS);
+            const res = await this.fetchWithRedirectGuard(url, { Accept: 'application/json' }, timeout);
+            if (!res.ok) {
+                await res.body?.cancel().catch(() => undefined);
+                return;
+            }
+            const text = await res.text();
+            if (Buffer.byteLength(text, 'utf8') > MAX_HISTORY_BYTES) return;
+            let parsedJson: unknown;
+            try {
+                parsedJson = JSON.parse(text);
+            } catch {
+                return;
+            }
+            const parsed = updateReleaseHistorySchema.safeParse(parsedJson);
+            if (parsed.success) this.cache.history = parsed.data;
+        } catch {
+            // Release history is best-effort; a missing or malformed asset never blocks updates.
+        }
+    }
+
+    private shouldFetchHistoryFor(manifest: UpdateManifest): boolean {
+        if (!isNewerVersion(manifest.version, this.currentVersion)) return false;
+        if (this.cache.historyVersion === manifest.version) return false;
+        return !this.cache.history?.some((entry) => entry.version === manifest.version);
+    }
+
     private async fetchWithRedirectGuard(
         url: string,
         headers: Record<string, string>,
@@ -824,6 +906,9 @@ export class AppUpdater {
                 await res.body?.cancel().catch(() => undefined);
                 this.cache.etag = normalizeEtag(res.headers.get('etag')) ?? this.cache.etag;
                 this.cache.checkedAt = checkedAt;
+                if (this.shouldFetchHistoryFor(this.cache.manifest)) {
+                    await this.fetchReleaseHistory(this.cache.manifest);
+                }
                 await this.persistCache();
                 return this.reconcileManifest(this.cache.manifest, checkedAt, true);
             }
@@ -864,12 +949,17 @@ export class AppUpdater {
             }
 
             const etag = normalizeEtag(res.headers.get('etag'));
+            const manifestChanged = this.cache.manifest?.version !== parsed.data.version;
             this.cache = {
                 ...this.cache,
                 etag,
                 checkedAt,
                 manifest: parsed.data,
+                ...(manifestChanged ? { historyVersion: undefined } : {}),
             };
+            if (this.shouldFetchHistoryFor(parsed.data)) {
+                await this.fetchReleaseHistory(parsed.data);
+            }
             await this.persistCache();
             return this.reconcileManifest(parsed.data, checkedAt, true);
         } catch (err) {

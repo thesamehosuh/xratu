@@ -44,6 +44,16 @@ export const updateManifestSchema = z.strictObject({
 });
 export type UpdateManifest = z.infer<typeof updateManifestSchema>;
 
+export const updateReleaseEntrySchema = z.strictObject({
+    version: z.string().trim().regex(SEMVER_RE),
+    tag: z.string().trim().min(1).max(64),
+    releaseUrl: z.string().trim().min(1).max(2048),
+    notes: z.string().max(16_000),
+});
+export type UpdateReleaseEntry = z.infer<typeof updateReleaseEntrySchema>;
+
+export const updateReleaseHistorySchema = z.array(updateReleaseEntrySchema).max(64);
+
 export const appUpdatePhaseSchema = z.enum([
     'idle',
     'checking',
@@ -80,6 +90,7 @@ export const appUpdateStateSchema = z.strictObject({
     publishedAt: z.string().max(64).optional(),
     releaseUrl: z.string().max(2048).optional(),
     notes: z.string().max(16_000).optional(),
+    releaseNotes: updateReleaseHistorySchema.optional(),
     platformKey: updatePlatformKeySchema.nullable().optional(),
     installKind: updateInstallKindSchema.optional(),
     assetFilename: z.string().max(256).optional(),
