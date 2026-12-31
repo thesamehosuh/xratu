@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,7 @@ import { PullRequestManager } from '../host/pr-manager';
 import { DownloadManager } from '../host/download-manager';
 import { SchedulerManager } from '../host/scheduler-manager';
 import { ProjectStore, scratchFolderName } from '../host/project-store';
+import { LocalSessionStore } from '../../packages/engine/src/local/localSessionStore';
 import { createGitWorktree, removeGitWorktree } from '../host/git-ops';
 import { listProjectDirectory } from '../host/browse-project-folders';
 import { applyNetworkConfig, buildProxyEnvForSubprocess } from '../host/network-policy';
@@ -484,6 +485,11 @@ test('ProjectStore openScratch creates a timestamped folder under ~/.xratu/scrat
         assert.equal(path.dirname(scratch.path), canonicalRoot);
         // Windows-safe timestamp name: digits, dashes and underscores only (no ':').
         assert.match(path.basename(scratch.path), /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
+        if (process.platform !== 'win32') {
+            // Scratch folders hold chat files, so keep them owner-only.
+            assert.equal((await stat(canonicalRoot)).mode & 0o777, 0o700);
+            assert.equal((await stat(scratch.path)).mode & 0o777, 0o700);
+        }
         assert.equal(first.snapshot.selectedFolderAvailable, true);
         // Files tab listing on scratch must succeed even with appData guard active
         const listing = await listProjectDirectory(scratch.path, dir, []);
@@ -543,6 +549,53 @@ test('ProjectStore openScratch unarchives and reuses a scratch folder under the 
         assert.equal(reply.snapshot.selectedFolderAvailable, true);
         // The archived folder is reused instead of creating a new timestamped one.
         assert.deepEqual(await readdir(path.dirname(scratchFolder)), ['2026-01-02_03-04-05']);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true });
+    }
+});
+
+test('ProjectStore openScratch migrates stored scratch threads onto the new workspace', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-threads-'));
+    const home = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-threads-home-'));
+    const legacyId = '22222222-3333-4444-8555-666666666666';
+    const sessionId = '33333333-4444-4555-8666-777777777777';
+    try {
+        const legacyWorkspace = await realpath(home);
+        const projectStorage = path.join(dir, 'projects', legacyId);
+        const legacyStore = new LocalSessionStore(projectStorage);
+        const created = await legacyStore.create(legacyWorkspace, 'xratu');
+        await legacyStore.save(created.id, {
+            workspace: legacyWorkspace,
+            model: null,
+            summary: null,
+            localHistory: [{ role: 'user', content: 'legacy scratch' }],
+            uiHistory: [{ id: sessionId, role: 'user', content: 'legacy scratch' }],
+        });
+        await writeFile(path.join(dir, 'projects.json'), JSON.stringify({
+            version: 1,
+            locale: 'en',
+            projects: [{ id: legacyId, name: 'Scratch', path: legacyWorkspace, scratch: true, sessionId: created.id }],
+        }), 'utf8');
+        const store = new ProjectStore(dir, 'en', home);
+        const reply = await store.handle({ type: 'openScratch' });
+        assert.equal(reply.status, 'ok');
+        if (reply.status !== 'ok') return;
+        const scratch = reply.snapshot.projects[0];
+        assert.equal(scratch.id, legacyId);
+        assert.notEqual(scratch.path, legacyWorkspace);
+        assert.equal(scratch.sessionId, created.id);
+
+        const migratedStore = new LocalSessionStore(projectStorage);
+        assert.equal((await migratedStore.list(legacyWorkspace)).length, 0, 'old workspace no longer owns the thread');
+        const listed = await migratedStore.list(scratch.path);
+        assert.equal(listed.length, 1);
+        assert.equal(listed[0].id, created.id);
+        assert.equal(listed[0].workspace, scratch.path);
+        const loaded = await migratedStore.load(created.id);
+        assert.equal(loaded?.workspace, scratch.path);
+        assert.equal(loaded?.uiHistory[0].content, 'legacy scratch');
+        assert.equal((await migratedStore.findCurrent(scratch.path, scratch.sessionId))?.id, created.id);
     } finally {
         await rm(dir, { recursive: true, force: true });
         await rm(home, { recursive: true, force: true });

@@ -606,6 +606,42 @@ export class LocalSessionStore {
         await this.writeIndex(index);
     }
 
+    /** Rebind sessions from one workspace path to another (e.g. when a scratch
+     *  project moves to a new folder). Updates the picker index and each
+     *  snapshot's workspace field; transcript checkpoint records keep their
+     *  historical paths and engine native bindings stay tied to their origin. */
+    async migrateWorkspace(fromWorkspace: string, toWorkspace: string): Promise<number> {
+        if (!fromWorkspace || !toWorkspace || fromWorkspace === toWorkspace) return 0;
+        return this.enqueue(() => this._migrateWorkspace(fromWorkspace, toWorkspace));
+    }
+
+    private async _migrateWorkspace(fromWorkspace: string, toWorkspace: string): Promise<number> {
+        const index = await this.readIndex();
+        let migrated = 0;
+        for (const [id, meta] of Object.entries(index)) {
+            if (meta.workspace !== fromWorkspace) continue;
+            const snapshotPath = path.join(this.sessionDir(id), 'snapshot.json');
+            let parsed: Record<string, unknown>;
+            try {
+                const value = JSON.parse(await fs.readFile(snapshotPath, 'utf8'));
+                if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+                parsed = value;
+            } catch {
+                continue;
+            }
+            if (typeof parsed.workspace === 'string' && parsed.workspace !== fromWorkspace) continue;
+            parsed.workspace = toWorkspace;
+            const temp = `${snapshotPath}.tmp`;
+            await fs.writeFile(temp, JSON.stringify(parsed), 'utf8');
+            await renameWithRetry(temp, snapshotPath);
+            index[id] = { ...meta, workspace: toWorkspace };
+            this.hermesClassification.delete(id);
+            migrated += 1;
+        }
+        if (migrated > 0) await this.writeIndex(index);
+        return migrated;
+    }
+
     /** Legacy keys were sha256(resolved workspace path) - only the CURRENT
      *  workspace's path can be recovered, everything else migrates under a
      *  generic label (titles still come from the first user message). */
