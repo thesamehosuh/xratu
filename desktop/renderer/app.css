@@ -10258,6 +10258,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 .xratu-settled-card-row .xratu-thread-status-right {
   min-inline-size: 46px;
   justify-content: flex-end;
+  gap: 6px;
 }
 
 .xratu-settled-card-row .xratu-thread-age {

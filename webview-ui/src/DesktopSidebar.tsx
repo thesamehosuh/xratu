@@ -869,7 +869,7 @@ export function DesktopSidebar({
         const isSettledCard = Boolean(thread.settledAt);
         const isHermesCard = Boolean(thread.hermes) && !isSettledCard;
         const isCompactCard = isSettledCard || isHermesCard;
-        const hasDraft = !isCompactCard && draftByThreadId.has(thread.id);
+        const hasDraft = !isSettledCard && draftByThreadId.has(thread.id);
 
         if (editingKey === key) {
             return (
@@ -961,11 +961,20 @@ export function DesktopSidebar({
                 >
                     {isCompactCard ? (
                         <div className="xratu-settled-card-row">
+                            {hasDraft && <SquarePen size={12} className="xratu-draft-pen-icon" aria-hidden="true" />}
                             <ProjectBadge project={project} />
-                            <span className="xratu-thread-card-title" dir="auto">
+                            <span className={`xratu-thread-card-title${hasDraft ? ' is-draft-copy' : ''}`} dir="auto">
                                 {thread.title || t('sessionsUntitled')}
                             </span>
                             <span className="xratu-thread-status-right">
+                                {isHermesCard && status ? (
+                                    <span className="xratu-thread-working desktop-thread-status" data-status={status}>
+                                        {status === 'waiting' && <Clock3 size={11} aria-hidden="true" />}
+                                        <span>{labels[statusLabel[status]]}</span>
+                                    </span>
+                                ) : isHermesCard && isActive ? (
+                                    <WorkingStatus language={language} startedAt={thread.runStartedAt} />
+                                ) : null}
                                 <span className="xratu-thread-age" dir={isRtl ? 'rtl' : 'ltr'}>
                                     {formatCompactAge(thread.updatedAt, language)}
                                 </span>
