@@ -508,6 +508,27 @@ try {
         checkTrue('paired events are kept', kept.some((e) => e.type === 'assistant_message'));
         check('last event is never dropped', kept[kept.length - 1].output, 'out19');
     }
+    // 21. Rehoming a workspace (e.g. scratch project migration) must move the
+    // picker index and snapshot workspace while leaving native bindings alone.
+    {
+        const from = join(root, 'rehome-from');
+        const to = join(root, 'rehome-to');
+        const rehomed = await store.create(from, 'xratu');
+        await store.save(rehomed.id, {
+            workspace: from, model: null, summary: null,
+            engineSession: { engineId: 'xratu', workspace: from },
+            localHistory: [{ role: 'user', content: 'keep me' }],
+            uiHistory: [{ role: 'user', content: 'keep me' }],
+        });
+        check('migrateWorkspace reports moved sessions', await store.migrateWorkspace(from, to), 1);
+        check('old workspace is empty after migration', (await store.list(from)).length, 0);
+        check('new workspace lists migrated thread', (await store.list(to)).length, 1);
+        const moved = await store.load(rehomed.id);
+        check('snapshot workspace follows the move', moved?.workspace, to);
+        check('transcript survives migration', moved?.uiHistory[0].content, 'keep me');
+        check('native binding keeps its original workspace', moved?.engineSession?.workspace, from);
+        check('migrating to the same workspace is a no-op', await store.migrateWorkspace(to, to), 0);
+    }
 } finally {
     rmSync(root, { recursive: true, force: true });
 }
