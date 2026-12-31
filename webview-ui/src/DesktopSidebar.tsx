@@ -867,6 +867,8 @@ export function DesktopSidebar({
             || project.gitBranch;
         const childCount = thread.activeChildren ?? 0;
         const isSettledCard = Boolean(thread.settledAt);
+        const isHermesCard = Boolean(thread.hermes) && !isSettledCard;
+        const isCompactCard = isSettledCard || isHermesCard;
         const hasDraft = !isSettledCard && draftByThreadId.has(thread.id);
 
         if (editingKey === key) {
@@ -943,7 +945,7 @@ export function DesktopSidebar({
                 data-thread-key={key}
                 style={shift ? { transform: `translateY(${shift}px)` } : undefined}
                 onPointerDown={(ev) => startPointerDrag(ev, item)}
-                className={`xratu-thread-card desktop-thread-row${selected ? ' current' : ''}${isSettledCard ? ' is-settled' : ''}${hasDraft ? ' is-draft' : ''}${isDragging ? ' is-dragging' : ''}`}
+                className={`xratu-thread-card desktop-thread-row${selected ? ' current' : ''}${isSettledCard ? ' is-settled' : ''}${isHermesCard ? ' is-hermes' : ''}${hasDraft ? ' is-draft' : ''}${isDragging ? ' is-dragging' : ''}`}
                 onContextMenu={(ev) => openThreadContextMenu(ev, project, thread, isActive)}
             >
                 <button
@@ -957,26 +959,22 @@ export function DesktopSidebar({
                         onSelectThread(project.id, thread.id);
                     }}
                 >
-                    {thread.hermes && !isSettledCard ? (
-                        <div className="desktop-hermes-conversation">
-                            <MessageSquare size={14} aria-hidden="true" />
-                            <span className="xratu-thread-card-title" dir="auto">{thread.title || t('sessionsUntitled')}</span>
-                            <span className="xratu-thread-age">{formatCompactAge(thread.updatedAt, language)}</span>
-                            <span className="desktop-hermes-context">
-                                {!project.scratch && <bdi dir="auto">{projectDisplayName} · </bdi>}
-                                <bdi dir="ltr">{thread.engineId}</bdi>
-                                {status ? <span className="desktop-thread-status" data-status={status}>{labels[statusLabel[status]]}</span>
-                                    : isActive ? <WorkingStatus language={language} startedAt={thread.runStartedAt} />
-                                    : <span>{labels.slashStatusMessages} {thread.messageCount}</span>}
-                            </span>
-                        </div>
-                    ) : isSettledCard ? (
+                    {isCompactCard ? (
                         <div className="xratu-settled-card-row">
+                            {hasDraft && <SquarePen size={12} className="xratu-draft-pen-icon" aria-hidden="true" />}
                             <ProjectBadge project={project} />
-                            <span className="xratu-thread-card-title" dir="auto">
+                            <span className={`xratu-thread-card-title${hasDraft ? ' is-draft-copy' : ''}`} dir="auto">
                                 {thread.title || t('sessionsUntitled')}
                             </span>
                             <span className="xratu-thread-status-right">
+                                {isHermesCard && status ? (
+                                    <span className="xratu-thread-working desktop-thread-status" data-status={status}>
+                                        {status === 'waiting' && <Clock3 size={11} aria-hidden="true" />}
+                                        <span>{labels[statusLabel[status]]}</span>
+                                    </span>
+                                ) : isHermesCard && isActive ? (
+                                    <WorkingStatus language={language} startedAt={thread.runStartedAt} />
+                                ) : null}
                                 <span className="xratu-thread-age" dir={isRtl ? 'rtl' : 'ltr'}>
                                     {formatCompactAge(thread.updatedAt, language)}
                                 </span>

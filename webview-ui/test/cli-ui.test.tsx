@@ -21,10 +21,11 @@ import { withExpandedEscapeBridge } from '../src/components/DesktopHtmlRenderFra
 import { strings } from '../../desktop/shared/strings';
 import { ProviderIcon } from '../src/components/ProviderIcon';
 import { usageProviderIdentity } from '../../packages/engine/src/providerIdentity';
-import { ComposerProxyPill } from '../src/components/ComposerProxyPill';
+import { ComposerProxyPill, resolveProxyPopoverSections } from '../src/components/ComposerProxyPill';
+import { formatProxyRouteLabel } from '../src/components/ProxyRoutePicker';
 import { AppUpdateButton, AppUpdateInlineAction, collectReleaseNotes, extractChangelogSummary, formatUpdatePercent, shouldShowUpdatePopover, updateButtonTooltip } from '../src/components/AppUpdateButton';
 import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
-import { defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
+import { applyProxyModeRouteFallback, defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
 
 test('Native usage provider IDs and legacy hosts render bundled logos', () => {
     const cases: Array<[string, string, string]> = [
@@ -243,6 +244,86 @@ test('Missing selected proxy nodes show a localized recovery label instead of in
             assert.doesNotMatch(html, /xr-n-internal-missing/);
         }
     }
+});
+
+test('Disabling built-in Mihomo falls stale composer routes back to Direct', () => {
+    const builtinConfig = normalizeBuiltinProxyConfig(defaultBuiltinProxyConfig);
+    const disabledStatus: BuiltInProxyStatus = {
+        coreState: 'stopped', coreVersion: null, corePath: null, coreError: null,
+        pendingReload: false, ports: { mux: null, browser: null, terminal: null },
+        mode: 'off', offline: false, systemProxyDetected: null,
+        activeNodeId: null, activeNodeName: null, opencodeNodeId: null, opencodeNodeName: null,
+        subsystemDefaults: builtinConfig.subsystemDefaults, builtinConfig,
+        subscriptions: [], nodes: [], hunt: null,
+    };
+    for (const language of ['en', 'fa'] as const) {
+        for (const threadRoute of ['opencode-smart', 'fastest', 'node:xr-n-internal-missing'] as const) {
+            const html = renderToString(createElement(ComposerProxyPill, {
+                language, proxyStatus: disabledStatus, threadRoute, projectId: 'project',
+                offline: false, isOpenCodeFree: true, onOpenNetworkSettings: () => undefined,
+            }));
+            assert.match(html, new RegExp(strings[language].proxyRouteDirect.replace(/[()]/g, '\\$&')));
+            assert.doesNotMatch(html, new RegExp(strings[language].proxyRouteOpenCodeSmart));
+            assert.doesNotMatch(html, /xr-n-internal-missing/);
+            assert.equal(formatProxyRouteLabel(threadRoute, language, disabledStatus).label, strings[language].proxyRouteDirect);
+        }
+    }
+    assert.equal(applyProxyModeRouteFallback('opencode-smart', 'off'), 'direct');
+    assert.equal(applyProxyModeRouteFallback('fastest', 'auto'), 'direct');
+    assert.equal(applyProxyModeRouteFallback('node:xr-n-test', 'custom'), 'direct');
+    assert.equal(applyProxyModeRouteFallback('auto', 'off'), 'direct');
+    assert.equal(applyProxyModeRouteFallback('fastest', 'builtin'), 'fastest');
+});
+
+test('Engine-only composer proxy popover keeps the promo card and hides presets and footer controls', () => {
+    assert.deepEqual(
+        resolveProxyPopoverSections({ offline: false, builtinModeActive: false, isOpenCodeFree: true, enabledNodeCount: 2 }),
+        { showOpenCodeEnginePromo: true, showImportPromo: false, engineOnly: true },
+    );
+    assert.deepEqual(
+        resolveProxyPopoverSections({ offline: false, builtinModeActive: false, isOpenCodeFree: true, enabledNodeCount: 0 }),
+        { showOpenCodeEnginePromo: false, showImportPromo: true, engineOnly: true },
+    );
+    assert.deepEqual(
+        resolveProxyPopoverSections({ offline: false, builtinModeActive: false, externalProxyModeActive: true, isOpenCodeFree: false, enabledNodeCount: 0 }),
+        { showOpenCodeEnginePromo: false, showImportPromo: true, engineOnly: false },
+    );
+    assert.deepEqual(
+        resolveProxyPopoverSections({ offline: false, builtinModeActive: true, isOpenCodeFree: true, enabledNodeCount: 2 }),
+        { showOpenCodeEnginePromo: false, showImportPromo: false, engineOnly: false },
+    );
+    assert.deepEqual(
+        resolveProxyPopoverSections({ offline: true, builtinModeActive: false, isOpenCodeFree: true, enabledNodeCount: 2 }),
+        { showOpenCodeEnginePromo: false, showImportPromo: false, engineOnly: false },
+    );
+
+    const offStatus: BuiltInProxyStatus = {
+        coreState: 'stopped', coreVersion: null, corePath: null, coreError: null,
+        pendingReload: false, ports: { mux: null, browser: null, terminal: null },
+        mode: 'off', offline: false, systemProxyDetected: null,
+        activeNodeId: null, activeNodeName: null, opencodeNodeId: null, opencodeNodeName: null,
+        subsystemDefaults: defaultBuiltinProxyConfig.subsystemDefaults,
+        builtinConfig: defaultBuiltinProxyConfig,
+        subscriptions: [], nodes: [], hunt: null,
+    };
+    const promoOnly = renderToString(createElement(ComposerProxyPill, {
+        language: 'en', proxyStatus: offStatus, threadRoute: 'inherit', projectId: 'project',
+        offline: false, defaultOpen: true, onOpenNetworkSettings: () => undefined,
+    }));
+    assert.match(promoOnly, /xratu-proxy-popover[^"]*is-engine-only/);
+    assert.match(promoOnly, /xratu-proxy-pop-promo/);
+    assert.doesNotMatch(promoOnly, /xratu-proxy-pop-quick/);
+    assert.doesNotMatch(promoOnly, /xratu-proxy-pop-actions/);
+
+    const externalStatus: BuiltInProxyStatus = { ...offStatus, mode: 'auto' };
+    const external = renderToString(createElement(ComposerProxyPill, {
+        language: 'en', proxyStatus: externalStatus, threadRoute: 'inherit', projectId: 'project',
+        offline: false, defaultOpen: true, onOpenNetworkSettings: () => undefined,
+    }));
+    assert.match(external, /xratu-proxy-pop-promo/);
+    assert.match(external, /xratu-proxy-pop-quick/);
+    assert.match(external, /xratu-proxy-pop-actions/);
+    assert.doesNotMatch(external, /xratu-proxy-popover[^"]*is-engine-only/);
 });
 
 test('QuestionCard renders multi-question CLI input batch in EN and FA', () => {

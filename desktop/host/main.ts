@@ -11,6 +11,7 @@ import {
     proxyScanExternalClientsCmd, proxySelectDefaultNodeCmd, proxySetDownloadRouteCmd, proxySetSubsystemRouteCmd,
     proxySetThreadRouteCmd, proxyTestNodesCmd, proxyToggleNodeCmd, proxyToggleSubscriptionCmd,
     saveNetworkConfig, testNetworkRoute,
+    applyProxyModeRouteFallback,
     type BuiltInProxyStatus, type NetworkConfig,
 } from '../shared/network';
 import { IRANIAN_DIRECT_DOMAINS } from '../../packages/engine/src/network/mihomoConfig';
@@ -203,14 +204,20 @@ function syncBrowserProxy() {
     if (!browserHost) return;
     const netCfg = latestNetworkConfig;
     const st = latestProxyStatus;
-    const isOffline = Boolean(st?.offline ?? netCfg?.offline ?? offlineMode);
+    // The saved network config is authoritative for mode and offline state.
+    // A proxyStatus event can lag behind a saveNetworkConfig reply and still
+    // describe the previous mode.
+    const isOffline = Boolean(netCfg?.offline ?? st?.offline ?? offlineMode);
     void browserHost.setOffline(isOffline);
     if (isOffline) {
         void browserHost.setProxyConfig({ mode: 'direct', routeLabel: 'offline' });
         return;
     }
-    const mode = st?.mode ?? netCfg?.proxyMode ?? 'auto';
-    const browserRoute = st?.subsystemDefaults.browser ?? netCfg?.builtin?.subsystemDefaults?.browser ?? 'auto';
+    const mode = netCfg?.proxyMode ?? st?.mode ?? 'auto';
+    const browserRoute = applyProxyModeRouteFallback(
+        netCfg?.builtin?.subsystemDefaults?.browser ?? st?.subsystemDefaults.browser ?? 'auto',
+        mode,
+    );
     if (browserRoute === 'direct') {
         void browserHost.setProxyConfig({ mode: 'direct', routeLabel: 'direct' });
         return;
