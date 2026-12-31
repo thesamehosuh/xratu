@@ -41,6 +41,55 @@ export function extractChangelogSummary(notes: string | undefined): string {
     return (detailsIdx >= 0 ? notes.slice(0, detailsIdx) : notes).trim();
 }
 
+export interface UpdateReleaseNoteView {
+    version: string;
+    tag: string;
+    releaseUrl: string;
+    summary: string;
+}
+
+/**
+ * List every release the user skipped (newest first, down to the oldest missed version).
+ * Falls back to the single manifest notes for feeds that predate release-history.json.
+ */
+function stripSummaryVersionHeading(summary: string, version: string): string {
+    if (!version) return summary;
+    const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`^\\*\\*v?${escaped}\\*\\*\\s*(?:·\\s*)?`);
+    return summary.replace(pattern, '').trim();
+}
+
+function toReleaseNoteView(entry: {
+    version: string;
+    tag: string;
+    releaseUrl: string;
+    notes: string;
+}): UpdateReleaseNoteView {
+    const summary = extractChangelogSummary(entry.notes);
+    return {
+        version: entry.version,
+        tag: entry.tag,
+        releaseUrl: entry.releaseUrl,
+        summary: stripSummaryVersionHeading(summary, entry.version),
+    };
+}
+
+export function collectReleaseNotes(state: AppUpdateState): UpdateReleaseNoteView[] {
+    const entries = (state.releaseNotes ?? [])
+        .map(toReleaseNoteView)
+        .filter((entry) => entry.summary.length > 0);
+    if (entries.length > 0) return entries;
+    const summary = extractChangelogSummary(state.notes);
+    if (!summary) return [];
+    const fallback = toReleaseNoteView({
+        version: state.latestVersion ?? '',
+        tag: state.tag ?? '',
+        releaseUrl: state.releaseUrl ?? '',
+        notes: state.notes ?? '',
+    });
+    return fallback.summary ? [fallback] : [];
+}
+
 export function formatUpdatePercent(state: AppUpdateState): number | null {
     if (!state.totalBytes || state.totalBytes <= 0) return null;
     return Math.min(100, Math.max(0, Math.round((state.downloadedBytes / state.totalBytes) * 100)));
@@ -203,7 +252,7 @@ export function AppUpdateButton({
     useLayoutEffect(() => {
         if (!popoverOpen) return;
         setPopoverPos(computePopoverPosition());
-    }, [computePopoverPosition, popoverOpen, state.notes, state.phase]);
+    }, [computePopoverPosition, popoverOpen, state.notes, state.releaseNotes, state.phase]);
 
     useEffect(() => {
         if (!popoverOpen) return;
@@ -285,11 +334,12 @@ export function AppUpdateButton({
     const currentVersion = state.currentVersion || XRATU_APP_VERSION;
     const showNextVersion = Boolean(versionBadge && state.latestVersion && state.latestVersion !== currentVersion);
 
-    const changelogHtml = useMemo(() => {
-        const summary = extractChangelogSummary(state.notes);
-        if (!summary) return '';
-        return renderDesktopMarkdown(summary, labels.copy, language);
-    }, [labels.copy, language, state.notes]);
+    const changelogEntries = useMemo(() => (
+        collectReleaseNotes(state).map((entry) => ({
+            ...entry,
+            html: renderDesktopMarkdown(entry.summary, labels.copy, language),
+        }))
+    ), [labels.copy, language, state]);
 
     const transcriptLinksValue = useMemo(() => ({
         onOpenExternal: (url: string) => {
@@ -536,13 +586,27 @@ export function AppUpdateButton({
                             )}
 
                             <div className="xratu-update-changelog-scroll" tabIndex={0}>
-                                {changelogHtml ? (
+                                {changelogEntries.length > 0 ? (
                                     <TranscriptLinks.Provider value={transcriptLinksValue}>
-                                        <RenderedMarkdown
-                                            html={changelogHtml}
-                                            className="xratu-update-changelog-md"
-                                            direction="auto"
-                                        />
+                                        {changelogEntries.map((entry, index) => (
+                                            <section
+                                                key={`${entry.version || entry.tag || 'release'}-${index}`}
+                                                className="xratu-update-release"
+                                            >
+                                                {(entry.tag || entry.version) && (
+                                                    <div className="xratu-update-release-head">
+                                                        <span className="xratu-update-release-version" dir="ltr">
+                                                            {entry.tag || `v${entry.version}`}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                                <RenderedMarkdown
+                                                    html={entry.html}
+                                                    className="xratu-update-changelog-md"
+                                                    direction="auto"
+                                                />
+                                            </section>
+                                        ))}
                                     </TranscriptLinks.Provider>
                                 ) : (
                                     <p className="xratu-update-changelog-empty">{labels.updatesChangelogEmpty}</p>

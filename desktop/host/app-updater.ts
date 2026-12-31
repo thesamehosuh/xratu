@@ -18,14 +18,18 @@ import { isOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
 import type { ServiceEventPayload } from '../shared/thread-contracts';
 import {
+    compareSemver,
     isNewerVersion,
+    MAX_RELEASE_HISTORY_ENTRIES,
     resolvePlatformAssetKey,
     updateManifestSchema,
+    updateReleaseHistorySchema,
     type AppUpdateState,
     type UpdateAsset,
     type UpdateInstallKind,
     type UpdateManifest,
     type UpdatePlatformKey,
+    type UpdateReleaseEntry,
 } from '../shared/updater-contracts';
 import {
     XRATU_APP_VERSION,
@@ -37,6 +41,9 @@ import { readFileUtf8WithRetry, renameWithRetry } from './fs-retry';
 
 export const PASSIVE_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 256 * 1024;
+// Worst-case valid generated history: 256 entries x 16,000 JSON-escaped chars + envelope.
+const MAX_HISTORY_BYTES = 32 * 1024 * 1024;
+const HISTORY_TIMEOUT_MS = 10_000;
 const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024; // 1 GiB safety ceiling
 const MAX_REDIRECTS = 6;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -181,6 +188,9 @@ interface PersistedUpdateCache {
     etag?: string;
     checkedAt?: number;
     manifest?: UpdateManifest;
+    history?: UpdateReleaseEntry[];
+    historyVersion?: string;
+    historyFeed?: string;
     staged?: {
         version: string;
         filename: string;
@@ -371,6 +381,49 @@ export async function swapAppImageAtomic(stagedPath: string, targetAppImagePath:
     return { backupPath };
 }
 
+function isPrereleaseSemver(version: string): boolean {
+    return version.includes('-');
+}
+
+export function buildMissedReleaseNotes(
+    manifest: UpdateManifest,
+    currentVersion: string,
+    history?: UpdateReleaseEntry[],
+): UpdateReleaseEntry[] {
+    if (!isNewerVersion(manifest.version, currentVersion)) return [];
+    const stableManifest = !isPrereleaseSemver(manifest.version);
+    const entries = new Map<string, UpdateReleaseEntry>();
+    for (const entry of history ?? []) {
+        if (!entry.notes.trim()) continue;
+        if (stableManifest && isPrereleaseSemver(entry.version)) continue;
+        if (!isNewerVersion(entry.version, currentVersion)) continue;
+        if (isNewerVersion(entry.version, manifest.version)) continue;
+        entries.set(entry.version, entry);
+    }
+    const hasManifestNotes = Boolean(manifest.notes?.trim());
+    if (hasManifestNotes) {
+        entries.set(manifest.version, {
+            version: manifest.version,
+            tag: manifest.tag,
+            releaseUrl: manifest.releaseUrl,
+            notes: manifest.notes ?? '',
+        });
+    }
+    const sorted = [...entries.values()].sort((a, b) => compareSemver(b.version, a.version));
+    const limited = sorted.slice(0, MAX_RELEASE_HISTORY_ENTRIES);
+    const manifestIndex = limited.findIndex((entry) => entry.version === manifest.version);
+    if (hasManifestNotes && manifestIndex === -1) {
+        // Newest-first ordering normally keeps the manifest first; guarantee the
+        // current release still fits even if a semver tie/oddity pushed it out.
+        const current = entries.get(manifest.version);
+        if (current) {
+            limited.unshift(current);
+            limited.splice(MAX_RELEASE_HISTORY_ENTRIES);
+        }
+    }
+    return limited;
+}
+
 export class AppUpdater {
     private readonly updatesRoot: string;
     private readonly stagingDir: string;
@@ -391,6 +444,7 @@ export class AppUpdater {
 
     private cache: PersistedUpdateCache = {};
     private cacheLoaded = false;
+    private historyRefreshInFlight: Promise<void> | null = null;
     private activeManifest: UpdateManifest | null = null;
     private activeAsset: UpdateAsset | null = null;
     private stagedFilePath: string | null = null;
@@ -452,8 +506,20 @@ export class AppUpdater {
             const raw = JSON.parse(await readFileUtf8WithRetry(this.cachePath)) as PersistedUpdateCache;
             if (!raw || typeof raw !== 'object') return;
             const parsedManifest = raw.manifest ? updateManifestSchema.safeParse(raw.manifest) : null;
+            const parsedHistory = raw.history ? updateReleaseHistorySchema.safeParse(raw.history) : null;
             if (parsedManifest?.success) {
-                this.cache = { ...raw, manifest: parsedManifest.data };
+                const {
+                    historyVersion: rawHistoryVersion,
+                    historyFeed: rawHistoryFeed,
+                    ...rest
+                } = raw as PersistedUpdateCache & Record<string, unknown>;
+                this.cache = {
+                    ...rest,
+                    manifest: parsedManifest.data,
+                    history: parsedHistory?.success ? parsedHistory.data : undefined,
+                    historyVersion: typeof rawHistoryVersion === 'string' ? rawHistoryVersion : undefined,
+                    historyFeed: typeof rawHistoryFeed === 'string' ? rawHistoryFeed : undefined,
+                };
                 this.activeManifest = parsedManifest.data;
                 await this.reconcileManifest(parsedManifest.data, raw.checkedAt, false);
             } else {
@@ -472,6 +538,9 @@ export class AppUpdater {
                 ...(normalizeEtag(this.cache.etag ?? null) ? { etag: normalizeEtag(this.cache.etag ?? null) } : {}),
                 ...(typeof this.cache.checkedAt === 'number' ? { checkedAt: this.cache.checkedAt } : {}),
                 ...(this.cache.manifest ? { manifest: this.cache.manifest } : {}),
+                ...(this.cache.history ? { history: this.cache.history } : {}),
+                ...(this.cache.historyVersion ? { historyVersion: this.cache.historyVersion } : {}),
+                ...(this.cache.historyFeed ? { historyFeed: this.cache.historyFeed } : {}),
                 ...(this.cache.staged ? { staged: this.cache.staged } : {}),
                 ...(this.cache.partial ? { partial: this.cache.partial } : {}),
             };
@@ -575,6 +644,11 @@ export class AppUpdater {
         const asset = key ? manifest.assets[key] : undefined;
         this.activeManifest = manifest;
         this.activeAsset = asset ?? null;
+        const missedReleaseNotes = buildMissedReleaseNotes(
+            manifest,
+            this.currentVersion,
+            this.cache.historyFeed === this.manifestUrl ? this.cache.history : undefined,
+        );
 
         const base: AppUpdateState = {
             currentVersion: this.currentVersion,
@@ -585,6 +659,7 @@ export class AppUpdater {
             publishedAt: manifest.publishedAt,
             releaseUrl: manifest.releaseUrl,
             ...(manifest.notes ? { notes: manifest.notes } : {}),
+            ...(missedReleaseNotes.length > 0 ? { releaseNotes: missedReleaseNotes } : {}),
             platformKey: key,
             downloadedBytes: 0,
         };
@@ -729,6 +804,79 @@ export class AppUpdater {
         return this.getState();
     }
 
+    private historyUrl(): string | null {
+        try {
+            return new URL('release-history.json', this.manifestUrl).href;
+        } catch {
+            return null;
+        }
+    }
+
+    private async fetchReleaseHistory(manifest: UpdateManifest): Promise<boolean> {
+        const url = this.historyUrl();
+        if (!url) return false;
+        try {
+            const timeout = AbortSignal.timeout(HISTORY_TIMEOUT_MS);
+            const res = await this.fetchWithRedirectGuard(url, { Accept: 'application/json' }, timeout);
+            if (!res.ok) {
+                await res.body?.cancel().catch(() => undefined);
+                return false;
+            }
+            const text = await res.text();
+            if (Buffer.byteLength(text, 'utf8') > MAX_HISTORY_BYTES) return false;
+            let parsedJson: unknown;
+            try {
+                parsedJson = JSON.parse(text);
+            } catch {
+                return false;
+            }
+            const parsed = updateReleaseHistorySchema.safeParse(parsedJson);
+            if (!parsed.success) return false;
+            this.cache.history = parsed.data;
+            this.cache.historyFeed = this.manifestUrl;
+            this.cache.historyVersion = manifest.version;
+            return true;
+        } catch {
+            // Release history is best-effort; a missing or malformed asset never blocks updates.
+            return false;
+        }
+    }
+
+    private shouldFetchHistoryFor(manifest: UpdateManifest): boolean {
+        if (!isNewerVersion(manifest.version, this.currentVersion)) return false;
+        if (this.cache.historyFeed === this.manifestUrl) {
+            if (this.cache.historyVersion === manifest.version) return false;
+            if (this.cache.history?.some((entry) => entry.version === manifest.version)) return false;
+        }
+        return true;
+    }
+
+    private scheduleReleaseHistoryRefresh(manifest: UpdateManifest): void {
+        if (!this.shouldFetchHistoryFor(manifest) || this.historyRefreshInFlight) return;
+        const run: Promise<void> = (async () => {
+            const updated = await this.fetchReleaseHistory(manifest);
+            if (!updated) return;
+            await this.persistCache();
+            if (this.activeManifest?.version !== manifest.version || this.state.latestVersion !== manifest.version) return;
+            const missed = buildMissedReleaseNotes(
+                manifest,
+                this.currentVersion,
+                this.cache.historyFeed === this.manifestUrl ? this.cache.history : undefined,
+            );
+            const next: AppUpdateState = { ...this.state };
+            if (missed.length > 0) next.releaseNotes = missed;
+            else delete next.releaseNotes;
+            this.publish(next);
+        })().catch(() => undefined).finally(() => {
+            if (this.historyRefreshInFlight === run) this.historyRefreshInFlight = null;
+            const active = this.activeManifest;
+            if (active && active.version !== manifest.version && this.shouldFetchHistoryFor(active)) {
+                this.scheduleReleaseHistoryRefresh(active);
+            }
+        });
+        this.historyRefreshInFlight = run;
+    }
+
     private async fetchWithRedirectGuard(
         url: string,
         headers: Record<string, string>,
@@ -825,7 +973,9 @@ export class AppUpdater {
                 this.cache.etag = normalizeEtag(res.headers.get('etag')) ?? this.cache.etag;
                 this.cache.checkedAt = checkedAt;
                 await this.persistCache();
-                return this.reconcileManifest(this.cache.manifest, checkedAt, true);
+                const state = await this.reconcileManifest(this.cache.manifest, checkedAt, true);
+                this.scheduleReleaseHistoryRefresh(this.cache.manifest);
+                return state;
             }
 
             if (!res.ok) {
@@ -864,14 +1014,18 @@ export class AppUpdater {
             }
 
             const etag = normalizeEtag(res.headers.get('etag'));
+            const manifestChanged = this.cache.manifest?.version !== parsed.data.version;
             this.cache = {
                 ...this.cache,
                 etag,
                 checkedAt,
                 manifest: parsed.data,
+                ...(manifestChanged ? { historyVersion: undefined } : {}),
             };
             await this.persistCache();
-            return this.reconcileManifest(parsed.data, checkedAt, true);
+            const state = await this.reconcileManifest(parsed.data, checkedAt, true);
+            this.scheduleReleaseHistoryRefresh(parsed.data);
+            return state;
         } catch (err) {
             if (silent) return previous;
             const code = (err as { code?: string })?.code;

@@ -23,7 +23,7 @@ import { ProviderIcon } from '../src/components/ProviderIcon';
 import { usageProviderIdentity } from '../../packages/engine/src/providerIdentity';
 import { ComposerProxyPill, resolveProxyPopoverSections } from '../src/components/ComposerProxyPill';
 import { formatProxyRouteLabel } from '../src/components/ProxyRoutePicker';
-import { AppUpdateButton, AppUpdateInlineAction, extractChangelogSummary, formatUpdatePercent, shouldShowUpdatePopover, updateButtonTooltip } from '../src/components/AppUpdateButton';
+import { AppUpdateButton, AppUpdateInlineAction, collectReleaseNotes, extractChangelogSummary, formatUpdatePercent, shouldShowUpdatePopover, updateButtonTooltip } from '../src/components/AppUpdateButton';
 import type { AppUpdateState } from '../../desktop/shared/updater-contracts';
 import { applyProxyModeRouteFallback, defaultBuiltinProxyConfig, normalizeBuiltinProxyConfig, type BuiltInProxyStatus } from '../../desktop/shared/network';
 
@@ -167,6 +167,33 @@ test('AppUpdateButton transitions across scanning, update, circular progress, an
     const trimmed = extractChangelogSummary(availableState.notes);
     assert.match(trimmed, /Fixed AppImage relaunch/);
     assert.doesNotMatch(trimmed, /<details>/);
+
+    // Skipped versions render newest-first with their version headings and trimmed summaries.
+    const skippedReleaseNotes = collectReleaseNotes({
+        ...availableState,
+        latestVersion: '0.3.0',
+        tag: 'v0.3.0',
+        releaseNotes: [
+            {
+                version: '0.3.0',
+                tag: 'v0.3.0',
+                releaseUrl: 'https://example.test/v0.3.0',
+                notes: '**v0.3.0** · 1 change\n\n### Fixes\n- Latest fix.\n\n<details><summary>Full</summary>raw</details>',
+            },
+            {
+                version: '0.2.0',
+                tag: 'v0.2.0',
+                releaseUrl: 'https://example.test/v0.2.0',
+                notes: '**v0.2.0** · Skipped middle release.',
+            },
+        ],
+    });
+    assert.deepEqual(skippedReleaseNotes.map((entry) => entry.version), ['0.3.0', '0.2.0']);
+    assert.equal(skippedReleaseNotes[0].summary, '1 change\n\n### Fixes\n- Latest fix.');
+    assert.equal(skippedReleaseNotes[1].summary, 'Skipped middle release.');
+    assert.doesNotMatch(skippedReleaseNotes[0].summary, /<details>/);
+    // Single-note feeds still fall back to the latest manifest notes.
+    assert.deepEqual(collectReleaseNotes(availableState).map((entry) => entry.version), ['0.1.2']);
 
     // Hover changelog popover is enabled only when an update or error exists, never on up-to-date/idle/checking.
     const upToDateState: AppUpdateState = { ...availableState, currentVersion: '0.1.2', phase: 'up-to-date' };
