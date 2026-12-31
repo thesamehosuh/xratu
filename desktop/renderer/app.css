@@ -10229,34 +10229,15 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   background: color-mix(in srgb, var(--surface-accent) 4.5%, color-mix(in srgb, var(--page-ink) 1.5%, transparent));
 }
 
-.xratu-thread-card.is-settled .xratu-thread-card-title {
+.xratu-thread-card:is(.is-settled, .is-hermes) .xratu-thread-card-title {
   opacity: 0.78;
 }
 
-.desktop-app .xratu-thread-card.is-settled .xratu-thread-card-btn {
+.desktop-app .xratu-thread-card:is(.is-settled, .is-hermes) .xratu-thread-card-btn {
   padding: 6px 10px;
   gap: 0;
 }
 
-.desktop-hermes-conversation {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 3px 8px;
-  inline-size: 100%;
-  text-align: start;
-}
-.desktop-hermes-conversation > svg { color: var(--surface-accent); }
-.desktop-hermes-context {
-  grid-column: 2 / -1;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--page-muted);
-  font-size: var(--xratu-fs-sm);
-}
-.desktop-hermes-context > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.desktop-hermes-context > :last-child { margin-inline-start: auto; flex-shrink: 0; }
 .desktop-app .xratu-sidebar-rail-btn.hermes-install { color: var(--surface-accent); }
 
 .xratu-settled-card-row {
@@ -10277,6 +10258,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
 .xratu-settled-card-row .xratu-thread-status-right {
   min-inline-size: 46px;
   justify-content: flex-end;
+  gap: 6px;
 }
 
 .xratu-settled-card-row .xratu-thread-age {
@@ -10285,7 +10267,7 @@ html[data-window-controls="custom"] .desktop-app[dir="rtl"] .desktop-surface-tab
   opacity: 0.68;
 }
 
-.xratu-thread-card.is-settled .xratu-thread-hover-actions {
+.xratu-thread-card:is(.is-settled, .is-hermes) .xratu-thread-hover-actions {
   inset-block-start: 50%;
   transform: translateY(-50%);
 }

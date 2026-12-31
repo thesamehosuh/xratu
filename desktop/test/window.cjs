@@ -4713,7 +4713,7 @@ test('Hermes sits above Settled and renders only the conversation in both locale
             const transcript = page.locator('.desktop-transcript-area');
             await transcript.getByText('The tests passed.', { exact: true }).waitFor();
             assert.equal(await page.locator('.desktop-plan-approval').count(), 0);
-            assert.equal(await sidebar.locator('.desktop-hermes-conversation').count(), 1);
+            assert.equal(await sidebar.locator('.xratu-thread-card.is-hermes').count(), 1);
             assert.match(await transcript.innerText(), /What changed\?/);
             assert.doesNotMatch(await transcript.innerText(), /hidden|hermes_tool_call|Conversation:|runtime behind Hermes/);
             assert.equal(await sidebar.getByText('Desktop chat').count(), 0);
