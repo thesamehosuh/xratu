@@ -35,6 +35,8 @@ export interface ComposerProxyPillProps {
     projectId: string;
     sessionId?: string | null;
     offline: boolean;
+    /** Initial popover visibility for server-rendered layout tests. */
+    defaultOpen?: boolean;
     onOpenNetworkSettings: (opts?: { autoScanClients?: boolean }) => void;
     onThreadRouteUpdated?: (nextRoute: ProxyRouteSpec) => void;
     onSnapshotChange?: (next: Snapshot) => void;
@@ -61,6 +63,7 @@ export function resolveProxyPopoverSections(opts: {
     offline: boolean;
     proxyOffline?: boolean;
     builtinModeActive: boolean;
+    externalProxyModeActive?: boolean;
     isOpenCodeFree: boolean;
     enabledNodeCount: number;
 }): { showOpenCodeEnginePromo: boolean; showImportPromo: boolean; engineOnly: boolean } {
@@ -70,9 +73,9 @@ export function resolveProxyPopoverSections(opts: {
     return {
         showOpenCodeEnginePromo,
         showImportPromo,
-        // With the built-in engine disabled and only a promo card left, hide route
-        // presets and the Proxy Studio footer; the promo action is the next step.
-        engineOnly: !opts.builtinModeActive && (showOpenCodeEnginePromo || showImportPromo),
+        // Only the disabled-engine/off state collapses to the promo card. When an
+        // external proxy mode is active, route controls stay usable.
+        engineOnly: !opts.builtinModeActive && !opts.externalProxyModeActive && (showOpenCodeEnginePromo || showImportPromo),
     };
 }
 
@@ -89,12 +92,13 @@ export function ComposerProxyPill({
     projectId,
     sessionId,
     offline,
+    defaultOpen = false,
     onOpenNetworkSettings,
     onThreadRouteUpdated,
     onSnapshotChange,
 }: ComposerProxyPillProps) {
     const labels = strings[language];
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = useState(defaultOpen);
     const [search, setSearch] = useState('');
     const [smartFilter, setSmartFilter] = useState<SmartPoolFilter>('all');
     const [busy, setBusy] = useState(false);
@@ -109,7 +113,9 @@ export function ComposerProxyPill({
         maxHeight: number;
         compact: boolean;
         side: 'up' | 'down';
-    } | null>(null);
+    } | null>(() => (defaultOpen && typeof window === 'undefined'
+        ? { left: 10, bottom: 72, width: 288, maxHeight: 370, compact: true, side: 'up' }
+        : null));
     const wrapRef = useRef<HTMLDivElement>(null);
     const popRef = useRef<HTMLDivElement>(null);
 
@@ -521,6 +527,7 @@ export function ComposerProxyPill({
         offline,
         proxyOffline: proxyStatus?.offline,
         builtinModeActive: isBuiltInMode,
+        externalProxyModeActive: mode === 'auto' || mode === 'custom',
         isOpenCodeFree,
         enabledNodeCount: enabledNodes.length,
     });
@@ -565,7 +572,8 @@ export function ComposerProxyPill({
                 {routeLabel}
             </span>
 
-            {portalTarget && createPortal(
+            {(() => {
+                const popover = (
                 <AnimatePresence>
                 {open && popLayout && (
                 <m.div
@@ -860,9 +868,11 @@ export function ComposerProxyPill({
                     )}
                 </m.div>
                 )}
-                </AnimatePresence>,
-                portalTarget,
-            )}
+                </AnimatePresence>
+                );
+                if (!portalTarget) return popover;
+                return createPortal(popover, portalTarget);
+            })()}
         </div>
     );
 }

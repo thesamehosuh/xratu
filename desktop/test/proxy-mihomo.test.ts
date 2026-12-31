@@ -1264,6 +1264,19 @@ test('Disabling built-in Mihomo resolves persisted thread and subsystem routes t
         const inherited = resolveProxyUrlForRoute('https://api.openai.com/v1/chat/completions', 'inherit', { subsystem: 'threads' });
         assert.equal(inherited.effectiveRoute, 'proxy');
         assert.equal(inherited.proxyUrl, 'http://127.0.0.1:7890');
+        // Claude keeps external-proxy inheritance, but retired built-in presets/nodes go Direct.
+        for (const route of ['fastest', 'opencode-smart', 'node:saved-node'] as const) {
+            const claudeEnv = buildProxyEnvForSubprocess(route, { HTTPS_PROXY: 'http://stale:9999' }, {
+                subsystem: 'threads',
+                isClaudeCli: true,
+            });
+            assert.equal(claudeEnv.HTTPS_PROXY, undefined, `Claude retired route ${route} must fall back to direct`);
+        }
+        const claudeInherit = buildProxyEnvForSubprocess('inherit', {}, {
+            subsystem: 'threads',
+            isClaudeCli: true,
+        });
+        assert.equal(claudeInherit.HTTPS_PROXY, 'http://127.0.0.1:7890');
     } finally {
         applyNetworkConfig(defaultNetworkConfig);
     }

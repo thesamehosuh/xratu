@@ -258,6 +258,10 @@ test('Engine-only composer proxy popover keeps the promo card and hides presets 
         { showOpenCodeEnginePromo: false, showImportPromo: true, engineOnly: true },
     );
     assert.deepEqual(
+        resolveProxyPopoverSections({ offline: false, builtinModeActive: false, externalProxyModeActive: true, isOpenCodeFree: false, enabledNodeCount: 0 }),
+        { showOpenCodeEnginePromo: false, showImportPromo: true, engineOnly: false },
+    );
+    assert.deepEqual(
         resolveProxyPopoverSections({ offline: false, builtinModeActive: true, isOpenCodeFree: true, enabledNodeCount: 2 }),
         { showOpenCodeEnginePromo: false, showImportPromo: false, engineOnly: false },
     );
@@ -265,6 +269,34 @@ test('Engine-only composer proxy popover keeps the promo card and hides presets 
         resolveProxyPopoverSections({ offline: true, builtinModeActive: false, isOpenCodeFree: true, enabledNodeCount: 2 }),
         { showOpenCodeEnginePromo: false, showImportPromo: false, engineOnly: false },
     );
+
+    const offStatus: BuiltInProxyStatus = {
+        coreState: 'stopped', coreVersion: null, corePath: null, coreError: null,
+        pendingReload: false, ports: { mux: null, browser: null, terminal: null },
+        mode: 'off', offline: false, systemProxyDetected: null,
+        activeNodeId: null, activeNodeName: null, opencodeNodeId: null, opencodeNodeName: null,
+        subsystemDefaults: defaultBuiltinProxyConfig.subsystemDefaults,
+        builtinConfig: defaultBuiltinProxyConfig,
+        subscriptions: [], nodes: [], hunt: null,
+    };
+    const promoOnly = renderToString(createElement(ComposerProxyPill, {
+        language: 'en', proxyStatus: offStatus, threadRoute: 'inherit', projectId: 'project',
+        offline: false, defaultOpen: true, onOpenNetworkSettings: () => undefined,
+    }));
+    assert.match(promoOnly, /xratu-proxy-popover[^"]*is-engine-only/);
+    assert.match(promoOnly, /xratu-proxy-pop-promo/);
+    assert.doesNotMatch(promoOnly, /xratu-proxy-pop-quick/);
+    assert.doesNotMatch(promoOnly, /xratu-proxy-pop-actions/);
+
+    const externalStatus: BuiltInProxyStatus = { ...offStatus, mode: 'auto' };
+    const external = renderToString(createElement(ComposerProxyPill, {
+        language: 'en', proxyStatus: externalStatus, threadRoute: 'inherit', projectId: 'project',
+        offline: false, defaultOpen: true, onOpenNetworkSettings: () => undefined,
+    }));
+    assert.match(external, /xratu-proxy-pop-promo/);
+    assert.match(external, /xratu-proxy-pop-quick/);
+    assert.match(external, /xratu-proxy-pop-actions/);
+    assert.doesNotMatch(external, /xratu-proxy-popover[^"]*is-engine-only/);
 });
 
 test('QuestionCard renders multi-question CLI input batch in EN and FA', () => {

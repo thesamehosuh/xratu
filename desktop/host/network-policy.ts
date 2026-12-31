@@ -472,9 +472,13 @@ export function buildProxyEnvForSubprocess(
 
     const builtin = normalizeBuiltinProxyConfig(currentConfig.builtin);
     const subsystem = opts?.subsystem ?? 'terminal';
+    // Resolve built-in-only route fallback before Claude rewrites auto-switch
+    // presets to 'inherit', so a retired pin/preset goes Direct rather than
+    // silently escalating to the configured external proxy.
+    const fallbackRoute = applyProxyModeRouteFallback(route, currentConfig.proxyMode);
     const guardedRoute = opts?.isClaudeCli
-        ? resolveClaudeSafeProxyRoute(route)
-        : route;
+        ? resolveClaudeSafeProxyRoute(fallbackRoute)
+        : fallbackRoute;
     const resolvedSpec: ProxyRouteSpec = guardedRoute === 'inherit'
         ? (opts?.isClaudeCli
             ? 'inherit'
