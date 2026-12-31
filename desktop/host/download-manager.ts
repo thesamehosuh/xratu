@@ -15,8 +15,8 @@ import { renameWithRetry } from '../../packages/engine/src/local/localSessionSto
 import { isLoopbackUrl, isOfflineMode } from '../../packages/engine/src/networkPolicy';
 import { pathIdentity } from '../../packages/engine/src/tooling/paths';
 import { proxyFetch } from '../../packages/engine/src/proxyFetch';
-import type { ProxyRouteSpec } from '../shared/network';
-import { getProxyDispatcherForUrl, resolveProxyUrlForRoute, selectDownloadRoute } from './network-policy';
+import { applyProxyModeRouteFallback, type ProxyRouteSpec } from '../shared/network';
+import { getActiveNetworkConfig, getProxyDispatcherForUrl, resolveProxyUrlForRoute, selectDownloadRoute } from './network-policy';
 import type { ServiceEventPayload } from '../shared/thread-contracts';
 import type { DesktopDownloadView, StartDownloadInput } from '../shared/workflow-contracts';
 
@@ -514,10 +514,11 @@ export class DownloadManager {
                 const route = hop === 0 || inherited.effectiveRoute === 'proxy' ? selectedRoute : record.route;
                 const decision = resolveProxyUrlForRoute(currentParsed.href, route, { subsystem: 'downloads' });
                 const dispatcher = getProxyDispatcherForUrl(currentParsed.href, route, { subsystem: 'downloads' });
-                const explicitProxyRequired = record.route === 'proxy'
-                    || record.route === 'fastest'
-                    || record.route === 'opencode-smart'
-                    || record.route.startsWith('node:');
+                const effectiveRecordRoute = applyProxyModeRouteFallback(record.route, getActiveNetworkConfig().proxyMode);
+                const explicitProxyRequired = effectiveRecordRoute === 'proxy'
+                    || effectiveRecordRoute === 'fastest'
+                    || effectiveRecordRoute === 'opencode-smart'
+                    || effectiveRecordRoute.startsWith('node:');
                 if (explicitProxyRequired && !dispatcher && !isLoopbackUrl(currentParsed)) {
                     record.error = 'downloadProxyMissing';
                     record.status = 'failed';

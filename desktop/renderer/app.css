@@ -12668,6 +12668,10 @@ body .workbench.desktop-app[data-color-scheme="light"] {
   margin-block-start: 2px;
 }
 
+.xratu-proxy-popover.is-engine-only .xratu-proxy-pop-promo-actions {
+  justify-content: center;
+}
+
 .xratu-proxy-pop-warning {
   display: flex;
   flex-direction: column;

@@ -2,7 +2,7 @@ import { Check, ChevronDown, Globe, Search } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { Locale } from '../../../desktop/shared/contracts';
-import type { BuiltInProxyStatus, ProxyRouteSpec } from '../../../desktop/shared/network';
+import { applyProxyModeRouteFallback, type BuiltInProxyStatus, type ProxyRouteSpec } from '../../../desktop/shared/network';
 import { strings } from '../../../desktop/shared/strings';
 
 export interface ProxyRoutePickerProps {
@@ -25,14 +25,15 @@ export function formatProxyRouteLabel(
     proxyStatus?: BuiltInProxyStatus | null,
 ): { label: string; latency?: string; region?: string } {
     const labels = strings[language];
-    if (route === 'inherit') return { label: labels.proxyRouteInherit };
-    if (route === 'auto') return { label: labels.proxyRouteAuto };
-    if (route === 'direct') return { label: labels.proxyRouteDirect };
-    if (route === 'fastest') return { label: labels.proxyRouteFastest };
-    if (route === 'opencode-smart') return { label: labels.proxyRouteOpenCodeSmart };
-    if (route === 'proxy') return { label: labels.proxyRouteProxy };
-    if (route.startsWith('node:')) {
-        const id = route.slice(5);
+    const effectiveRoute = applyProxyModeRouteFallback(route, proxyStatus?.mode);
+    if (effectiveRoute === 'inherit') return { label: labels.proxyRouteInherit };
+    if (effectiveRoute === 'auto') return { label: labels.proxyRouteAuto };
+    if (effectiveRoute === 'direct') return { label: labels.proxyRouteDirect };
+    if (effectiveRoute === 'fastest') return { label: labels.proxyRouteFastest };
+    if (effectiveRoute === 'opencode-smart') return { label: labels.proxyRouteOpenCodeSmart };
+    if (effectiveRoute === 'proxy') return { label: labels.proxyRouteProxy };
+    if (effectiveRoute.startsWith('node:')) {
+        const id = effectiveRoute.slice(5);
         const node = proxyStatus?.nodes.find((n) => n.id === id);
         if (node) {
             return {
@@ -43,7 +44,7 @@ export function formatProxyRouteLabel(
         }
         return { label: id };
     }
-    return { label: route };
+    return { label: effectiveRoute };
 }
 
 export function ProxyRoutePicker({
@@ -60,6 +61,7 @@ export function ProxyRoutePicker({
     onChange,
 }: ProxyRoutePickerProps) {
     const labels = strings[language];
+    const effectiveValue = applyProxyModeRouteFallback(value, proxyStatus?.mode);
     const [open, setOpen] = useState(false);
     const [search, setSearch] = useState('');
     const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number } | null>(null);
@@ -75,7 +77,7 @@ export function ProxyRoutePicker({
 
     const filteredNodes = useMemo(() => {
         const q = search.trim().toLowerCase();
-        const selectedId = value.startsWith('node:') ? value.slice(5) : null;
+        const selectedId = effectiveValue.startsWith('node:') ? effectiveValue.slice(5) : null;
         const base = q
             ? enabledNodes.filter((n) => `${n.name} ${n.region} ${n.protocol}`.toLowerCase().includes(q))
             : enabledNodes;
@@ -86,7 +88,7 @@ export function ProxyRoutePicker({
             const bMs = b.latencyMs ?? 99_999;
             return aMs - bMs;
         });
-    }, [enabledNodes, search, value]);
+    }, [enabledNodes, effectiveValue, search]);
 
     const quickRoutes = useMemo<Array<{ value: ProxyRouteSpec; label: string }>>(() => {
         const list: Array<{ value: ProxyRouteSpec; label: string }> = [];
@@ -164,7 +166,7 @@ export function ProxyRoutePicker({
         };
     }, [enabledNodes.length, open, updatePosition]);
 
-    const current = formatProxyRouteLabel(value, language, proxyStatus);
+    const current = formatProxyRouteLabel(effectiveValue, language, proxyStatus);
 
     return (
         <div className={`xratu-route-picker${compact ? ' is-compact' : ''}`}>
@@ -205,7 +207,7 @@ export function ProxyRoutePicker({
                 >
                     <div className="xratu-route-picker-quick">
                         {quickRoutes.map((opt) => {
-                            const selected = value === opt.value;
+                            const selected = effectiveValue === opt.value;
                             return (
                                 <button
                                     key={opt.value}
@@ -246,7 +248,7 @@ export function ProxyRoutePicker({
                                     <p className="xratu-proxy-pop-note" dir="auto">{labels.proxyNodesNoMatch}</p>
                                 ) : filteredNodes.map((node) => {
                                     const spec: ProxyRouteSpec = `node:${node.id}`;
-                                    const selected = value === spec;
+                                    const selected = effectiveValue === spec;
                                     return (
                                         <button
                                             key={node.id}

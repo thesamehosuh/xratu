@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Locale, ProjectedProject, Snapshot } from '../../desktop/shared/contracts';
-import type { BuiltInProxyStatus } from '../../desktop/shared/network';
+import { applyProxyModeRouteFallback, type BuiltInProxyStatus } from '../../desktop/shared/network';
 import type { DesktopEngineId } from '../../desktop/shared/orchestration-contracts';
 import type { ThreadSnapshot, TurnMode } from '../../desktop/shared/thread-contracts';
 import { strings } from '../../desktop/shared/strings';
@@ -272,13 +272,16 @@ export function SlashStatusPopup({
     const usage = thread?.run?.usage ?? thread?.usage;
     const totalTokens = usage ? usage.inputTokens + usage.outputTokens : 0;
     const grants = thread?.sessionGrants ?? [];
+    const effectiveThreadRoute = applyProxyModeRouteFallback(thread?.proxyRoute ?? 'inherit', proxyStatus?.mode);
     const routeLabel = offline
         ? labels.networkOfflineTitle
-        : thread?.proxyRoute && thread.proxyRoute !== 'inherit'
-            ? thread.proxyRoute
+        : effectiveThreadRoute !== 'inherit'
+            ? effectiveThreadRoute
             : proxyStatus?.mode === 'builtin'
                 ? `${labels.proxyRouteBuiltInLabel} (${proxyStatus.coreState})`
-                : (proxyStatus?.mode ?? 'auto');
+                : proxyStatus?.mode === 'off'
+                    ? labels.proxyRouteDirect
+                    : (proxyStatus?.mode ?? 'auto');
 
     const rows = [
         { label: labels.slashStatusEngine, value: engineId, ltr: true },

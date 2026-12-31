@@ -1,7 +1,7 @@
 import { Check, ChevronDown, ChevronUp, Download, FileDown, Globe, Play, Plus, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Locale } from '../../desktop/shared/contracts';
-import type { BuiltInProxyStatus, ProxyRouteSpec } from '../../desktop/shared/network';
+import { applyProxyModeRouteFallback, type BuiltInProxyStatus, type ProxyRouteSpec } from '../../desktop/shared/network';
 import type { DesktopDownloadView } from '../../desktop/shared/workflow-contracts';
 import { strings } from '../../desktop/shared/strings';
 import { formatProxyRouteLabel, ProxyRoutePicker } from './components/ProxyRoutePicker';
@@ -230,8 +230,11 @@ export function DesktopDownloadsSurface({
                         const name = item.path.split(/[\\/]/).at(-1) || item.path;
                         const canSwitchRoute = item.status === 'interrupted' || item.status === 'paused' || item.status === 'failed';
                         const resolvedLabel = formatProxyRouteLabel(item.route, language, proxyStatus).label;
-                        const routeBadge = item.effectiveNodeName
-                            || (item.effectiveRoute === 'direct' ? labels.proxyRouteDirect : resolvedLabel);
+                        const fallbackRoute = applyProxyModeRouteFallback(item.route, proxyStatus?.mode);
+                        const routeBadge = fallbackRoute === 'direct'
+                            ? labels.proxyRouteDirect
+                            : item.effectiveNodeName
+                                || (item.effectiveRoute === 'direct' ? labels.proxyRouteDirect : resolvedLabel);
                         return (
                             <article key={item.id} className="desktop-pr-card">
                                 <div className="desktop-pr-card-top">
