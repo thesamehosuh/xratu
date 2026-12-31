@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom';
 import { popoverMotion } from './motion/primitives';
 import type { Locale, Snapshot } from '../../../desktop/shared/contracts';
 import {
+    applyProxyModeRouteFallback,
     defaultNetworkConfig,
     isAnthropicUnsupportedRegion,
     normalizeBuiltinProxyConfig,
@@ -56,6 +57,25 @@ function formatCooldownShort(cooldownUntil: number | null, now: number): string 
     return `${mins}m`;
 }
 
+export function resolveProxyPopoverSections(opts: {
+    offline: boolean;
+    proxyOffline?: boolean;
+    builtinModeActive: boolean;
+    isOpenCodeFree: boolean;
+    enabledNodeCount: number;
+}): { showOpenCodeEnginePromo: boolean; showImportPromo: boolean; engineOnly: boolean } {
+    const online = !opts.offline && !opts.proxyOffline;
+    const showOpenCodeEnginePromo = online && opts.isOpenCodeFree && !opts.builtinModeActive && opts.enabledNodeCount > 0;
+    const showImportPromo = online && opts.enabledNodeCount === 0;
+    return {
+        showOpenCodeEnginePromo,
+        showImportPromo,
+        // With the built-in engine disabled and only a promo card left, hide route
+        // presets and the Proxy Studio footer; the promo action is the next step.
+        engineOnly: !opts.builtinModeActive && (showOpenCodeEnginePromo || showImportPromo),
+    };
+}
+
 export function ComposerProxyPill({
     language,
     proxyStatus,
@@ -101,7 +121,7 @@ export function ComposerProxyPill({
         setSearch('');
         setError('');
     }, [probeModelSlug, useOpenCodeCli, sessionId, projectId, open]);
-    const mode = proxyStatus?.mode ?? 'auto';
+    const mode = proxyStatus?.mode ?? networkConfig?.proxyMode ?? 'auto';
     const isBuiltInMode = mode === 'builtin';
     const isBuiltIn = isBuiltInMode && proxyStatus?.coreState === 'running';
     const showNodes = isBuiltIn && enabledNodes.length > 0;
@@ -185,11 +205,16 @@ export function ComposerProxyPill({
         : (threadRoute === 'inherit' ? scopeSavedRoute : threadRoute);
 
     // Never expose or keep 'opencode-smart' active when not using an OpenCode free model.
-    const effectiveRoute: ProxyRouteSpec = isClaudeCli
+    const scopedEffectiveRoute: ProxyRouteSpec = isClaudeCli
         ? rawEffectiveRoute
         : (!isOpenCodeFree && rawEffectiveRoute === 'opencode-smart'
             ? (effectiveScope === 'iranian' ? 'auto' : 'fastest')
             : rawEffectiveRoute);
+    // When built-in Mihomo is off, persisted built-in-only routes fall back to a
+    // direct connection. Inherited built-in defaults keep their external-mode meaning.
+    const effectiveRoute = (mode === 'auto' || mode === 'custom') && threadRoute === 'inherit'
+        ? scopedEffectiveRoute
+        : applyProxyModeRouteFallback(scopedEffectiveRoute, mode);
 
     const claudePinnedNode = useMemo(() => {
         if (!isClaudeCli || !effectiveRoute.startsWith('node:')) return null;
@@ -285,7 +310,7 @@ export function ComposerProxyPill({
                 icon: coreState === 'starting' ? 'hunt' as const : 'globe' as const,
             };
         }
-        if (isOpenCodeFree) {
+        if (isOpenCodeFree && isBuiltInMode) {
             if (effectiveRoute.startsWith('node:')) {
                 const pinned = enabledNodes.find((n) => n.id === effectiveRoute.slice(5));
                 return {
@@ -488,6 +513,17 @@ export function ComposerProxyPill({
     const nowTs = Date.now();
     const showFilterStrip = isOpenCodeFree;
     const compactNodes = showNodes && popLayout?.compact;
+    const {
+        showOpenCodeEnginePromo,
+        showImportPromo,
+        engineOnly: showEngineOnlyPopover,
+    } = resolveProxyPopoverSections({
+        offline,
+        proxyOffline: proxyStatus?.offline,
+        builtinModeActive: isBuiltInMode,
+        isOpenCodeFree,
+        enabledNodeCount: enabledNodes.length,
+    });
     const openStudio = () => {
         setOpen(false);
         onOpenNetworkSettings();
@@ -535,7 +571,7 @@ export function ComposerProxyPill({
                 <m.div
                     key="xratu-proxy-popover"
                     ref={popRef}
-                    className={`xratu-proxy-popover${showNodes ? ' has-nodes' : ''}${popLayout.compact ? ' is-compact' : ''}`}
+                    className={`xratu-proxy-popover${showNodes ? ' has-nodes' : ''}${popLayout.compact ? ' is-compact' : ''}${showEngineOnlyPopover ? ' is-engine-only' : ''}`}
                     role="dialog"
                     aria-label={labels.proxyPillThreadTitle}
                     style={{
@@ -582,7 +618,7 @@ export function ComposerProxyPill({
                             </div>
                         )}
 
-                        <div className="xratu-proxy-pop-quick">
+                        {!showEngineOnlyPopover && <div className="xratu-proxy-pop-quick">
                             {quickRoutes.map((opt) => {
                                 const selected = effectiveRoute === opt.value;
                                 return (
@@ -600,7 +636,7 @@ export function ComposerProxyPill({
                                     </button>
                                 );
                             })}
-                        </div>
+                        </div>}
 
                         {isOpenCodeFree && isBuiltIn && (
                             <div className="xratu-smart-controls">
@@ -632,64 +668,62 @@ export function ComposerProxyPill({
                         {isBuiltInMode && !isBuiltIn && (
                             <p className="xratu-proxy-pop-note" dir="auto">{labels.proxyPillEngineDownHint}</p>
                         )}
-                        {!offline && !proxyStatus?.offline && (
-                            (isOpenCodeFree && !isBuiltInMode && enabledNodes.length > 0) ? (
-                                <div className="xratu-proxy-pop-promo">
-                                    <div className="xratu-proxy-pop-promo-head">
-                                        <Zap size={13} aria-hidden="true" />
-                                        <strong>{labels.proxySmartNoNodesTitle}</strong>
-                                    </div>
-                                    <p className="xratu-proxy-pop-promo-desc" dir="auto">{labels.proxySmartNoNodesDesc}</p>
-                                    <div className="xratu-proxy-pop-promo-actions">
-                                        <button
-                                            type="button"
-                                            className="settings-primary-action"
-                                            disabled={busy}
-                                            onClick={() => void handleEnableBuiltinForSmart()}
-                                        >
-                                            <Zap size={12} />
-                                            <span>{labels.proxySmartEnableBuiltinBtn}</span>
-                                        </button>
-                                    </div>
+                        {showOpenCodeEnginePromo ? (
+                            <div className="xratu-proxy-pop-promo">
+                                <div className="xratu-proxy-pop-promo-head">
+                                    <Zap size={13} aria-hidden="true" />
+                                    <strong>{labels.proxySmartNoNodesTitle}</strong>
                                 </div>
-                            ) : enabledNodes.length === 0 ? (
-                                <div className="xratu-proxy-pop-promo">
-                                    <div className="xratu-proxy-pop-promo-head">
-                                        <Zap size={13} aria-hidden="true" />
-                                        <strong>{isOpenCodeFree ? labels.proxySmartNoNodesTitle : labels.proxyPillPromoTitle}</strong>
-                                    </div>
-                                    <p className="xratu-proxy-pop-promo-desc" dir="auto">
-                                        {isOpenCodeFree ? labels.proxySmartNoNodesDesc : labels.proxyPillPromoDesc}
-                                    </p>
-                                    <div className="xratu-proxy-pop-promo-actions">
-                                        <button
-                                            type="button"
-                                            className="settings-primary-action"
-                                            onClick={() => {
-                                                setOpen(false);
-                                                onOpenNetworkSettings({ autoScanClients: true });
-                                            }}
-                                        >
-                                            <Download size={12} />
-                                            <span>{labels.proxyImportClientsBtn}</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="settings-ghost-action"
-                                            onClick={() => {
-                                                setOpen(false);
-                                                onOpenNetworkSettings();
-                                            }}
-                                        >
-                                            <Plus size={12} />
-                                            <span>{labels.proxyPillAddLinkBtn}</span>
-                                        </button>
-                                    </div>
+                                <p className="xratu-proxy-pop-promo-desc" dir="auto">{labels.proxySmartNoNodesDesc}</p>
+                                <div className="xratu-proxy-pop-promo-actions">
+                                    <button
+                                        type="button"
+                                        className="settings-primary-action"
+                                        disabled={busy}
+                                        onClick={() => void handleEnableBuiltinForSmart()}
+                                    >
+                                        <Zap size={12} />
+                                        <span>{labels.proxySmartEnableBuiltinBtn}</span>
+                                    </button>
                                 </div>
-                            ) : null
-                        )}
+                            </div>
+                        ) : showImportPromo ? (
+                            <div className="xratu-proxy-pop-promo">
+                                <div className="xratu-proxy-pop-promo-head">
+                                    <Zap size={13} aria-hidden="true" />
+                                    <strong>{isOpenCodeFree ? labels.proxySmartNoNodesTitle : labels.proxyPillPromoTitle}</strong>
+                                </div>
+                                <p className="xratu-proxy-pop-promo-desc" dir="auto">
+                                    {isOpenCodeFree ? labels.proxySmartNoNodesDesc : labels.proxyPillPromoDesc}
+                                </p>
+                                <div className="xratu-proxy-pop-promo-actions">
+                                    <button
+                                        type="button"
+                                        className="settings-primary-action"
+                                        onClick={() => {
+                                            setOpen(false);
+                                            onOpenNetworkSettings({ autoScanClients: true });
+                                        }}
+                                    >
+                                        <Download size={12} />
+                                        <span>{labels.proxyImportClientsBtn}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="settings-ghost-action"
+                                        onClick={() => {
+                                            setOpen(false);
+                                            onOpenNetworkSettings();
+                                        }}
+                                    >
+                                        <Plus size={12} />
+                                        <span>{labels.proxyPillAddLinkBtn}</span>
+                                    </button>
+                                </div>
+                            </div>
+                        ) : null}
 
-                        {!compactNodes && <div className="xratu-proxy-pop-actions">
+                        {!compactNodes && !showEngineOnlyPopover && <div className="xratu-proxy-pop-actions">
                             <button
                                 type="button"
                                 className="settings-ghost-action xratu-proxy-studio-foot-btn"

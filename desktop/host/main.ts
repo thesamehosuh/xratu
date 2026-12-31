@@ -11,6 +11,7 @@ import {
     proxyScanExternalClientsCmd, proxySelectDefaultNodeCmd, proxySetDownloadRouteCmd, proxySetSubsystemRouteCmd,
     proxySetThreadRouteCmd, proxyTestNodesCmd, proxyToggleNodeCmd, proxyToggleSubscriptionCmd,
     saveNetworkConfig, testNetworkRoute,
+    applyProxyModeRouteFallback,
     type BuiltInProxyStatus, type NetworkConfig,
 } from '../shared/network';
 import { IRANIAN_DIRECT_DOMAINS } from '../../packages/engine/src/network/mihomoConfig';
@@ -210,7 +211,10 @@ function syncBrowserProxy() {
         return;
     }
     const mode = st?.mode ?? netCfg?.proxyMode ?? 'auto';
-    const browserRoute = st?.subsystemDefaults.browser ?? netCfg?.builtin?.subsystemDefaults?.browser ?? 'auto';
+    const browserRoute = applyProxyModeRouteFallback(
+        st?.subsystemDefaults.browser ?? netCfg?.builtin?.subsystemDefaults?.browser ?? 'auto',
+        mode,
+    );
     if (browserRoute === 'direct') {
         void browserHost.setProxyConfig({ mode: 'direct', routeLabel: 'direct' });
         return;

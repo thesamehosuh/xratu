@@ -84,6 +84,7 @@ import type { SubagentTarget } from '../../packages/engine/src/subagents';
 import type { SubagentApprovalSource } from '../../packages/engine/src/subagentObservation';
 import { isAllowedModelEndpoint, isLocalModelEndpoint } from '../shared/model-connection';
 import {
+    applyProxyModeRouteFallback,
     isClaudeAutoSwitchRoute,
     normalizeBuiltinProxyConfig,
     proxyRouteSpecSchema,
@@ -5282,9 +5283,12 @@ export class Threads {
             try {
                 if (call.name === 'proxy_status') {
                     const st = mihomo?.getStatus();
-                    const threadRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit';
+                    const netCfg = getActiveNetworkConfig();
+                    const threadRoute = applyProxyModeRouteFallback(
+                        run.proxyRoute ?? this.cachedThreadMeta(project.id, run.snapshot.sessionId)?.proxyRoute ?? 'inherit',
+                        netCfg.proxyMode,
+                    );
                     if (!st) {
-                        const netCfg = getActiveNetworkConfig();
                         return finishWithPostHook({
                             output: JSON.stringify({
                                 mode: netCfg.proxyMode,
@@ -5976,7 +5980,10 @@ export class Threads {
                     });
                     const builtinPre = normalizeBuiltinProxyConfig(getActiveNetworkConfig().builtin);
                     const savedRoute = run.proxyRoute ?? this.cachedThreadMeta(project.id, snapshot.sessionId)?.proxyRoute ?? 'inherit';
-                    const threadRoute = isOpenCodeFreeCliTurn && savedRoute === 'inherit' ? builtinPre.opencodeFreeThreadRoute : savedRoute;
+                    const netProxyMode = getActiveNetworkConfig().proxyMode;
+                    const threadRoute = isOpenCodeFreeCliTurn && savedRoute === 'inherit' && netProxyMode === 'builtin'
+                        ? builtinPre.opencodeFreeThreadRoute
+                        : savedRoute;
                     const mihomoPre = isOpenCodeFreeCliTurn && isBuiltInProxyActive() ? getMihomoManager() : undefined;
                     signal.throwIfAborted();
                     const configuredRoute = threadRoute === 'inherit' ? builtinPre.foreignThreadRoute : threadRoute;

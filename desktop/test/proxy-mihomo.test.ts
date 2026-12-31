@@ -38,6 +38,7 @@ import {
     applyNetworkConfig,
     buildProxyEnvForSubprocess,
     resolveProxyUrlForRoute, getProxyDispatcherForUrlAsync,
+    getBrowserProxyConfig,
     selectDownloadRoute,
     setMihomoManager,
     testNetworkRouteNow,
@@ -1197,6 +1198,74 @@ test('opencode-free scope isolates OpenCode Smart routing from foreign/iranian s
         }
     } finally {
         await fs.rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('Disabling built-in Mihomo resolves persisted thread and subsystem routes to Direct', () => {
+    try {
+        const builtin = normalizeBuiltinProxyConfig({
+            ...defaultBuiltinProxyConfig,
+            foreignThreadRoute: 'fastest',
+            iranianThreadRoute: 'node:ir-node',
+            opencodeFreeThreadRoute: 'opencode-smart',
+            subsystemDefaults: {
+                ...defaultBuiltinProxyConfig.subsystemDefaults,
+                downloads: 'node:dl-node',
+                browser: 'node:br-node',
+                git: 'fastest',
+                terminal: 'proxy',
+            },
+        });
+        applyNetworkConfig({ ...defaultNetworkConfig, offline: false, proxyMode: 'off', builtin });
+
+        for (const route of ['inherit', 'auto', 'fastest', 'opencode-smart', 'proxy', 'node:saved-node'] as const) {
+            const decision = resolveProxyUrlForRoute('https://api.openai.com/v1/chat/completions', route, { subsystem: 'threads' });
+            assert.equal(decision.effectiveRoute, 'direct', `route ${route} must fall back to direct when built-in Mihomo is off`);
+            assert.equal(decision.proxyUrl, null);
+            const env = buildProxyEnvForSubprocess(route, { HTTPS_PROXY: 'http://stale:9999' }, {
+                subsystem: 'threads',
+                isOpenCodeCli: true,
+            });
+            assert.equal(env.HTTPS_PROXY, undefined, `subprocess route ${route} must not inherit a stale proxy`);
+        }
+        assert.equal(
+            resolveProxyUrlForRoute('https://opencode.ai/zen/v1/chat/completions', 'inherit', {
+                subsystem: 'threads', providerScope: 'opencode-free', isOpenCode: true,
+            }).effectiveRoute,
+            'direct',
+        );
+        assert.equal(
+            resolveProxyUrlForRoute('https://example.com/archive.zip', 'inherit', { subsystem: 'downloads' }).effectiveRoute,
+            'direct',
+        );
+        assert.equal(getBrowserProxyConfig().mode, 'direct');
+
+        // Explicit built-in routes saved while another external proxy mode is active also fall back.
+        applyNetworkConfig({
+            ...defaultNetworkConfig,
+            offline: false,
+            proxyMode: 'custom',
+            proxyUrl: 'http://127.0.0.1:7890',
+            builtin: {
+                ...defaultBuiltinProxyConfig,
+                foreignThreadRoute: 'fastest',
+                subsystemDefaults: { ...defaultBuiltinProxyConfig.subsystemDefaults, browser: 'node:br-node' },
+            },
+        });
+        for (const route of ['fastest', 'opencode-smart', 'node:saved-node'] as const) {
+            assert.equal(
+                resolveProxyUrlForRoute('https://api.openai.com/v1/chat/completions', route, { subsystem: 'threads' }).effectiveRoute,
+                'direct',
+                `explicit built-in route ${route} must fall back to direct outside built-in mode`,
+            );
+        }
+        assert.equal(getBrowserProxyConfig().mode, 'direct');
+        // An inherited default still honors the user's configured external proxy.
+        const inherited = resolveProxyUrlForRoute('https://api.openai.com/v1/chat/completions', 'inherit', { subsystem: 'threads' });
+        assert.equal(inherited.effectiveRoute, 'proxy');
+        assert.equal(inherited.proxyUrl, 'http://127.0.0.1:7890');
+    } finally {
+        applyNetworkConfig(defaultNetworkConfig);
     }
 });
 

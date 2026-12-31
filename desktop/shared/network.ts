@@ -23,6 +23,18 @@ export const proxyRouteSpecSchema = z.string().trim().min(1).max(160).refine(
 );
 export type ProxyRouteSpec = z.infer<typeof proxyRouteSpecSchema>;
 
+/**
+ * Built-in-only route specs have no meaning once the bundled Mihomo engine is
+ * disabled. Fall them back to a direct connection instead of forcing a stale
+ * proxy URL or showing an active proxy route in the composer.
+ */
+export function applyProxyModeRouteFallback(route: ProxyRouteSpec, mode: ProxyMode | undefined): ProxyRouteSpec {
+    if (!mode || mode === 'builtin') return route;
+    if (mode === 'off') return 'direct';
+    if (route === 'fastest' || route === 'opencode-smart' || NODE_ROUTE_RE.test(route)) return 'direct';
+    return route;
+}
+
 export const proxySubsystemSchema = z.enum(['threads', 'downloads', 'browser', 'terminal', 'git', 'updates']);
 export type ProxySubsystem = z.infer<typeof proxySubsystemSchema>;
 

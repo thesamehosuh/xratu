@@ -22,6 +22,7 @@ import { detectLocalProxies, probeProxyReachable } from '../../packages/engine/s
 import { planProxyTest, summarizeProxyTest, type ProxyTestOutcome } from '../../packages/engine/src/network/proxyTest';
 import { isIranianProvider } from '../../packages/engine/src/providerIdentity';
 import {
+    applyProxyModeRouteFallback,
     defaultNetworkConfig,
     normalizeBuiltinProxyConfig,
     resolveClaudeSafeProxyRoute,
@@ -260,11 +261,18 @@ export function resolveProxyUrlForRoute(
 
     const builtin = normalizeBuiltinProxyConfig(currentConfig.builtin);
     const subsystem = opts?.subsystem ?? 'threads';
-    const effectiveSpec: ProxyRouteSpec = route === 'inherit'
+    const resolvedSpec: ProxyRouteSpec = route === 'inherit'
         ? (subsystem === 'threads'
             ? resolveScopedThreadRoute(targetUrl, builtin, opts)
             : (builtin.subsystemDefaults[subsystem] ?? 'auto'))
         : route;
+    // Built-in-only routes saved on a thread/subsystem must stop routing through
+    // Mihomo once another proxy mode is active. Inherited built-in defaults keep
+    // their existing meaning for external modes; with proxy mode off everything
+    // resolves to Direct.
+    const effectiveSpec = currentConfig.proxyMode === 'auto' || currentConfig.proxyMode === 'custom'
+        ? (route === 'inherit' ? resolvedSpec : applyProxyModeRouteFallback(resolvedSpec, currentConfig.proxyMode))
+        : applyProxyModeRouteFallback(resolvedSpec, currentConfig.proxyMode);
 
     if (targetUrl && isLikelyLocalUrl(targetUrl)) {
         return { proxyUrl: null, effectiveRoute: 'direct', effectiveNodeName: 'Direct', usingBuiltIn: false };
@@ -372,8 +380,11 @@ export function getProxyDispatcherForUrl(
 }
 
 export async function selectDownloadRoute(url: URL, route: ProxyRouteSpec, signal: AbortSignal, resume = false): Promise<ProxyRouteSpec> {
-    const effective = route === 'inherit'
+    const resolved = route === 'inherit'
         ? normalizeBuiltinProxyConfig(currentConfig.builtin).subsystemDefaults.downloads : route;
+    const effective = (currentConfig.proxyMode === 'auto' || currentConfig.proxyMode === 'custom') && route === 'inherit'
+        ? resolved
+        : applyProxyModeRouteFallback(resolved, currentConfig.proxyMode);
     signal.throwIfAborted();
     if (effective !== 'direct' && currentConfig.proxyMode === 'builtin' && mihomoManager && !mihomoManager.isRunning()) {
         await mihomoManager.ensureCoreRunning();
@@ -464,13 +475,16 @@ export function buildProxyEnvForSubprocess(
     const guardedRoute = opts?.isClaudeCli
         ? resolveClaudeSafeProxyRoute(route)
         : route;
-    const effectiveSpec: ProxyRouteSpec = guardedRoute === 'inherit'
+    const resolvedSpec: ProxyRouteSpec = guardedRoute === 'inherit'
         ? (opts?.isClaudeCli
             ? 'inherit'
             : subsystem === 'threads'
                 ? (opts?.isOpenCodeCli ? builtin.opencodeFreeThreadRoute : builtin.foreignThreadRoute)
                 : (builtin.subsystemDefaults[subsystem] ?? 'auto'))
         : guardedRoute;
+    const effectiveSpec = currentConfig.proxyMode === 'auto' || currentConfig.proxyMode === 'custom'
+        ? (route === 'inherit' ? resolvedSpec : applyProxyModeRouteFallback(resolvedSpec, currentConfig.proxyMode))
+        : applyProxyModeRouteFallback(resolvedSpec, currentConfig.proxyMode);
 
     if (effectiveSpec === 'direct') {
         return proxyEnvForUrl(baseEnv, null);
@@ -578,7 +592,7 @@ export function getBrowserProxyConfig(): BrowserProxyRulesConfig {
         return { mode: 'direct', routeLabel: 'offline' };
     }
     const builtin = normalizeBuiltinProxyConfig(currentConfig.builtin);
-    const browserRoute = builtin.subsystemDefaults.browser;
+    const browserRoute = applyProxyModeRouteFallback(builtin.subsystemDefaults.browser, currentConfig.proxyMode);
     if (browserRoute === 'direct') {
         return { mode: 'direct', routeLabel: 'direct' };
     }
