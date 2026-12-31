@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,7 +11,7 @@ import { UsageLedger } from '../host/usage-ledger';
 import { PullRequestManager } from '../host/pr-manager';
 import { DownloadManager } from '../host/download-manager';
 import { SchedulerManager } from '../host/scheduler-manager';
-import { ProjectStore } from '../host/project-store';
+import { ProjectStore, scratchFolderName } from '../host/project-store';
 import { createGitWorktree, removeGitWorktree } from '../host/git-ops';
 import { listProjectDirectory } from '../host/browse-project-folders';
 import { applyNetworkConfig, buildProxyEnvForSubprocess } from '../host/network-policy';
@@ -464,32 +464,140 @@ test('createGitWorktree honors custom worktreeBranchPrefix cleanly', async () =>
     }
 });
 
-test('ProjectStore openScratch uses home directory, migrates legacy appData/scratch, and allows browsing Files tab', async () => {
+test('scratchFolderName emits a zero-padded, Windows-safe local timestamp', () => {
+    assert.equal(scratchFolderName(new Date(2026, 0, 2, 3, 4, 5)), '2026-01-02_03-04-05');
+    assert.doesNotMatch(scratchFolderName(new Date(2026, 11, 31, 23, 59, 59)), /[:\\/]/);
+});
+
+test('ProjectStore openScratch creates a timestamped folder under ~/.xratu/scratch, reuses it idempotently, and allows browsing Files tab', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-test-'));
-    const canonicalHome = await realpath(os.homedir());
+    const home = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-home-'));
     try {
-        const store = new ProjectStore(dir, 'en');
+        const store = new ProjectStore(dir, 'en', home);
         const first = await store.handle({ type: 'openScratch' });
         assert.equal(first.status, 'ok');
-        if (first.status === 'ok') {
-            assert.equal(first.snapshot.projects.length, 1);
-            assert.equal(first.snapshot.projects[0].scratch, true);
-            assert.equal(first.snapshot.projects[0].path, canonicalHome);
-            assert.equal(first.snapshot.selectedFolderAvailable, true);
-            // Files tab listing on scratch (home dir) must succeed even with appData guard active
-            const listing = await listProjectDirectory(first.snapshot.projects[0].path, dir, []);
-            assert.equal(listing.status, 'directoryEntries');
-        }
+        if (first.status !== 'ok') return;
+        assert.equal(first.snapshot.projects.length, 1);
+        const scratch = first.snapshot.projects[0];
+        assert.equal(scratch.scratch, true);
+        const canonicalRoot = await realpath(path.join(await realpath(home), '.xratu', 'scratch'));
+        assert.equal(path.dirname(scratch.path), canonicalRoot);
+        // Windows-safe timestamp name: digits, dashes and underscores only (no ':').
+        assert.match(path.basename(scratch.path), /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
+        assert.equal(first.snapshot.selectedFolderAvailable, true);
+        // Files tab listing on scratch must succeed even with appData guard active
+        const listing = await listProjectDirectory(scratch.path, dir, []);
+        assert.equal(listing.status, 'directoryEntries');
+
+        // Idempotent: the same scratch folder and project ID are reused, no new folder.
         const second = await store.handle({ type: 'openScratch' });
         assert.equal(second.status, 'ok');
         if (second.status === 'ok') {
             assert.equal(second.snapshot.projects.length, 1);
             assert.equal(second.snapshot.projects[0].scratch, true);
-            assert.equal(second.snapshot.projects[0].path, canonicalHome);
+            assert.equal(second.snapshot.projects[0].path, scratch.path);
+            assert.equal(second.snapshot.projects[0].id, scratch.id);
+            assert.deepEqual(await readdir(canonicalRoot), [path.basename(scratch.path)]);
+        }
+
+        // A vanished scratch folder is recreated under the same root, keeping the project ID.
+        await rm(scratch.path, { recursive: true, force: true });
+        const third = await store.handle({ type: 'openScratch' });
+        assert.equal(third.status, 'ok');
+        if (third.status === 'ok') {
+            assert.equal(third.snapshot.projects.length, 1);
+            const recreated = third.snapshot.projects[0];
+            assert.equal(recreated.id, scratch.id);
+            assert.equal(path.dirname(recreated.path), canonicalRoot);
+            assert.equal(third.snapshot.selectedFolderAvailable, true);
+            assert.deepEqual(await readdir(canonicalRoot), [path.basename(recreated.path)]);
         }
     } finally {
         await rm(dir, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true });
     }
+});
+
+test('ProjectStore openScratch unarchives and reuses a scratch folder under the scratch root', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-archived-'));
+    const home = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-archived-home-'));
+    const scratchId = '11111111-2222-4333-8444-555555555555';
+    try {
+        const canonicalHome = await realpath(home);
+        await mkdir(path.join(canonicalHome, '.xratu', 'scratch', '2026-01-02_03-04-05'), { recursive: true });
+        const scratchFolder = await realpath(path.join(canonicalHome, '.xratu', 'scratch', '2026-01-02_03-04-05'));
+        await writeFile(path.join(dir, 'projects.json'), JSON.stringify({
+            version: 1,
+            locale: 'en',
+            projects: [{ id: scratchId, name: 'Scratch', path: scratchFolder, scratch: true, archived: true }],
+        }), 'utf8');
+        const store = new ProjectStore(dir, 'en', home);
+        const reply = await store.handle({ type: 'openScratch' });
+        assert.equal(reply.status, 'ok');
+        if (reply.status !== 'ok') return;
+        assert.equal(reply.snapshot.projects.length, 1);
+        const scratch = reply.snapshot.projects[0];
+        assert.equal(scratch.id, scratchId);
+        assert.equal(scratch.path, scratchFolder);
+        assert.equal(scratch.archived, undefined);
+        assert.equal(reply.snapshot.selectedFolderAvailable, true);
+        // The archived folder is reused instead of creating a new timestamped one.
+        assert.deepEqual(await readdir(path.dirname(scratchFolder)), ['2026-01-02_03-04-05']);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true });
+    }
+});
+
+test('ProjectStore openScratch migrates legacy home, appData/scratch and deleted scratch entries onto the scratch root, preserving IDs', async () => {
+    const legacyId = '11111111-2222-4333-8444-555555555555';
+    const seed = async (legacyPath: (home: string, dir: string) => Promise<string>) => {
+        const dir = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-migrate-'));
+        const home = await mkdtemp(path.join(os.tmpdir(), 'xratu-scratch-migrate-home-'));
+        try {
+            await writeFile(path.join(dir, 'projects.json'), JSON.stringify({
+                version: 1,
+                locale: 'en',
+                projects: [{ id: legacyId, name: 'Scratch', path: await legacyPath(home, dir), scratch: true }],
+            }), 'utf8');
+            const store = new ProjectStore(dir, 'en', home);
+            const migrated = await store.handle({ type: 'openScratch' });
+            assert.equal(migrated.status, 'ok');
+            if (migrated.status !== 'ok') return;
+            const scratch = migrated.snapshot.projects[0];
+            assert.equal(scratch.id, legacyId, 'migration must preserve the project ID so threads stay linked');
+            assert.equal(scratch.scratch, true);
+            const canonicalRoot = await realpath(path.join(await realpath(home), '.xratu', 'scratch'));
+            assert.equal(path.dirname(scratch.path), canonicalRoot);
+            assert.match(path.basename(scratch.path), /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
+            assert.equal(migrated.snapshot.selectedFolderAvailable, true);
+            // After migration the entry is reusable: a second call must not create another folder.
+            const again = await store.handle({ type: 'openScratch' });
+            assert.equal(again.status, 'ok');
+            if (again.status === 'ok') {
+                assert.equal(again.snapshot.projects.length, 1);
+                assert.equal(again.snapshot.projects[0].path, scratch.path);
+                assert.equal(again.snapshot.projects[0].id, legacyId);
+                assert.deepEqual(await readdir(canonicalRoot), [path.basename(scratch.path)]);
+            }
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+            await rm(home, { recursive: true, force: true });
+        }
+    };
+
+    // Legacy 1: scratch pointed at the user's home directory.
+    await seed(async (home) => realpath(home));
+
+    // Legacy 2: scratch pointed at the old appData/scratch folder.
+    await seed(async (_home, dir) => {
+        const legacyScratch = path.join(dir, 'scratch');
+        await mkdir(legacyScratch, { recursive: true });
+        return realpath(legacyScratch);
+    });
+
+    // Legacy 3: the scratch folder was deleted; a fresh timestamped folder replaces it.
+    await seed(async (_home, dir) => path.join(dir, 'deleted-scratch'));
 });
 
 test('buildProxyEnvForSubprocess avoids ALL_PROXY=http:// TLS breaks and strips mixed-case proxy/NO_PROXY on direct/offline', () => {

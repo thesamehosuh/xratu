@@ -120,6 +120,21 @@ export async function canonicalFolder(folder: string): Promise<string | undefine
     }
 }
 
+/** Timestamped scratch folder name, e.g. 2026-12-31_14-05-33. Windows-safe: no ':' or other reserved characters. */
+export function scratchFolderName(now = new Date()): string {
+    const pad = (value: number) => String(value).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+        + `_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+}
+
+function isInsideFolder(target: string, root: string): boolean {
+    const relativePath = path.relative(root, target);
+    return Boolean(relativePath)
+        && relativePath !== '..'
+        && !relativePath.startsWith(`..${path.sep}`)
+        && !path.isAbsolute(relativePath);
+}
+
 export interface ResolvedProjectConnection {
     ownerId: string;
     connectionId?: string;
@@ -149,7 +164,11 @@ export class ProjectStore {
     private readonly file: string;
     private queue: Promise<unknown> = Promise.resolve();
 
-    constructor(private readonly directory: string, private readonly defaultLocale: Locale) {
+    constructor(
+        private readonly directory: string,
+        private readonly defaultLocale: Locale,
+        private readonly homeDir: string = os.homedir(),
+    ) {
         this.file = path.join(directory, 'projects.json');
     }
 
@@ -624,6 +643,25 @@ export class ProjectStore {
         }
     }
 
+    /** Creates a fresh timestamped folder under the scratch root and returns its canonical path. */
+    private async createScratchFolder(scratchRoot: string): Promise<string | undefined> {
+        await mkdir(scratchRoot, { recursive: true });
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+            const name = attempt === 0
+                ? scratchFolderName()
+                : `${scratchFolderName()}-${randomUUID().slice(0, 8)}`;
+            const candidate = path.join(scratchRoot, name);
+            try {
+                await mkdir(candidate);
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+                return undefined;
+            }
+            return await canonicalFolder(candidate);
+        }
+        return undefined;
+    }
+
     private async snapshotReply(state: Preferences): Promise<Reply> {
         const projects = await publicProjects(state.projects);
         const selected = projects.at(0);
@@ -901,19 +939,31 @@ export class ProjectStore {
                 await this.write(state);
             }
             if (command.type === 'openScratch') {
-                const homeDir = os.homedir();
-                const canonicalPath = await canonicalFolder(homeDir);
-                if (!canonicalPath) return { status: 'error', code: 'storageUnavailable' };
-                const legacyScratchDir = path.join(path.dirname(this.file), 'scratch');
-                const existing = state.projects.find((entry) => entry.scratch)
-                    ?? state.projects.find((entry) => entry.path === canonicalPath);
-                const needsMigration = Boolean(
-                    existing?.scratch && (existing.path === legacyScratchDir || existing.path !== canonicalPath),
+                const scratchRoot = path.join(this.homeDir, '.xratu', 'scratch');
+                const existing = state.projects.find((entry) => entry.scratch);
+                const existingPath = existing ? await canonicalFolder(existing.path) : undefined;
+                const canonicalRoot = await canonicalFolder(scratchRoot);
+                const reusable = Boolean(
+                    existing && existingPath && canonicalRoot
+                    && isInsideFolder(existingPath, canonicalRoot),
                 );
-                const scratchProject = existing
-                    ? { ...existing, path: canonicalPath, scratch: true, archived: false }
-                    : { id: randomUUID(), name: 'Scratch', path: canonicalPath, scratch: true };
-                if (scratchProject.id !== state.projects[0]?.id || !existing?.scratch || existing.archived || needsMigration) {
+                // Reuse an existing folder under the scratch root (unarchiving it when needed).
+                let nextScratch = existing && reusable && existingPath
+                    ? (existing.archived || existing.path !== existingPath
+                        ? { ...existing, path: existingPath, archived: false }
+                        : existing)
+                    : undefined;
+                if (!nextScratch) {
+                    // Fresh timestamped folder under ~/.xratu/scratch; legacy home or appData/scratch
+                    // entries migrate onto it with their project ID intact so threads stay linked.
+                    const target = await this.createScratchFolder(scratchRoot);
+                    if (!target) return { status: 'error', code: 'storageUnavailable' };
+                    nextScratch = existing
+                        ? { ...existing, path: target, scratch: true, archived: false }
+                        : { id: randomUUID(), name: 'Scratch', path: target, scratch: true };
+                }
+                const scratchProject = nextScratch;
+                if (scratchProject !== state.projects[0]) {
                     state = {
                         ...state,
                         projects: [scratchProject, ...state.projects.filter((entry) => entry.id !== scratchProject.id)],
