@@ -867,7 +867,9 @@ export function DesktopSidebar({
             || project.gitBranch;
         const childCount = thread.activeChildren ?? 0;
         const isSettledCard = Boolean(thread.settledAt);
-        const hasDraft = !isSettledCard && draftByThreadId.has(thread.id);
+        const isHermesCard = Boolean(thread.hermes) && !isSettledCard;
+        const isCompactCard = isSettledCard || isHermesCard;
+        const hasDraft = !isCompactCard && draftByThreadId.has(thread.id);
 
         if (editingKey === key) {
             return (
@@ -943,7 +945,7 @@ export function DesktopSidebar({
                 data-thread-key={key}
                 style={shift ? { transform: `translateY(${shift}px)` } : undefined}
                 onPointerDown={(ev) => startPointerDrag(ev, item)}
-                className={`xratu-thread-card desktop-thread-row${selected ? ' current' : ''}${isSettledCard ? ' is-settled' : ''}${hasDraft ? ' is-draft' : ''}${isDragging ? ' is-dragging' : ''}`}
+                className={`xratu-thread-card desktop-thread-row${selected ? ' current' : ''}${isSettledCard ? ' is-settled' : ''}${isHermesCard ? ' is-hermes' : ''}${hasDraft ? ' is-draft' : ''}${isDragging ? ' is-dragging' : ''}`}
                 onContextMenu={(ev) => openThreadContextMenu(ev, project, thread, isActive)}
             >
                 <button
@@ -957,20 +959,7 @@ export function DesktopSidebar({
                         onSelectThread(project.id, thread.id);
                     }}
                 >
-                    {thread.hermes && !isSettledCard ? (
-                        <div className="desktop-hermes-conversation">
-                            <MessageSquare size={14} aria-hidden="true" />
-                            <span className="xratu-thread-card-title" dir="auto">{thread.title || t('sessionsUntitled')}</span>
-                            <span className="xratu-thread-age">{formatCompactAge(thread.updatedAt, language)}</span>
-                            <span className="desktop-hermes-context">
-                                {!project.scratch && <bdi dir="auto">{projectDisplayName} · </bdi>}
-                                <bdi dir="ltr">{thread.engineId}</bdi>
-                                {status ? <span className="desktop-thread-status" data-status={status}>{labels[statusLabel[status]]}</span>
-                                    : isActive ? <WorkingStatus language={language} startedAt={thread.runStartedAt} />
-                                    : <span>{labels.slashStatusMessages} {thread.messageCount}</span>}
-                            </span>
-                        </div>
-                    ) : isSettledCard ? (
+                    {isCompactCard ? (
                         <div className="xratu-settled-card-row">
                             <ProjectBadge project={project} />
                             <span className="xratu-thread-card-title" dir="auto">
