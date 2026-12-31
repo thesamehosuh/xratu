@@ -52,7 +52,8 @@ export const updateReleaseEntrySchema = z.strictObject({
 });
 export type UpdateReleaseEntry = z.infer<typeof updateReleaseEntrySchema>;
 
-export const updateReleaseHistorySchema = z.array(updateReleaseEntrySchema).max(64);
+export const MAX_RELEASE_HISTORY_ENTRIES = 256;
+export const updateReleaseHistorySchema = z.array(updateReleaseEntrySchema).max(MAX_RELEASE_HISTORY_ENTRIES);
 
 export const appUpdatePhaseSchema = z.enum([
     'idle',

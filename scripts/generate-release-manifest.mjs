@@ -28,6 +28,8 @@ import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const SEMVER_TAG_RE = /^v(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?)$/;
+// Keep in sync with MAX_RELEASE_HISTORY_ENTRIES in desktop/shared/updater-contracts.ts.
+const MAX_HISTORY_ENTRIES = 256;
 
 function parseArgs(argv) {
     const out = {
@@ -118,7 +120,9 @@ function normalizeHistoryEntry(raw) {
     const tag = typeof raw.tag === 'string' ? raw.tag.trim() : '';
     const releaseUrl = typeof raw.releaseUrl === 'string' ? raw.releaseUrl.trim() : '';
     const notes = typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 16_000) : '';
-    if (!parseSemver(version) || !tag || !releaseUrl || !notes) return null;
+    const parsed = parseSemver(version);
+    // Stable update feeds only surface stable releases; prereleases are not skipped updates.
+    if (!parsed || parsed.prerelease.length > 0 || !tag || !releaseUrl || !notes) return null;
     return { version, tag, releaseUrl, notes };
 }
 
@@ -142,7 +146,7 @@ async function loadHistoryEntries(opts, repo) {
             const raw = JSON.parse(await readFile(path.resolve(opts.releasesFile), 'utf8'));
             if (Array.isArray(raw)) {
                 for (const release of raw) {
-                    if (!release || typeof release !== 'object' || release.draft) continue;
+                    if (!release || typeof release !== 'object' || release.draft || release.prerelease) continue;
                     const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
                     const match = SEMVER_TAG_RE.exec(tag);
                     if (!match) continue;
@@ -248,12 +252,13 @@ async function run() {
     };
 
     const historyByVersion = await loadHistoryEntries(opts, opts.repo);
-    if (notes) {
+    const parsedVersion = parseSemver(version);
+    if (notes && parsedVersion && parsedVersion.prerelease.length === 0) {
         historyByVersion.set(version, { version, tag: opts.tag, releaseUrl, notes });
     }
     const history = [...historyByVersion.values()]
         .sort((a, b) => compareSemver(b.version, a.version))
-        .slice(0, 64);
+        .slice(0, MAX_HISTORY_ENTRIES);
 
     await writeFile(path.join(dir, 'SHA256SUMS.txt'), `${checksumLines.join('\n')}\n`, 'utf8');
     await writeFile(path.join(dir, 'latest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

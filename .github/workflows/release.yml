@@ -136,6 +136,9 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
+    concurrency:
+      group: xratu-release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
